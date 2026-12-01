@@ -380,6 +380,8 @@ func createShapeInternal(world *world, body *body, bodyTransform WorldTransform,
 		arrayCreateN(&sensor.overlaps1, 16)
 		arrayCreateN(&sensor.overlaps2, 16)
 		sensor.shapeId = int32(shapeId)
+		// Golem addition: see sensor.eventsEnabled.
+		sensor.eventsEnabled = def.EnableSensorEvents
 	} else {
 		shape.sensorIndex = NullIndex
 	}
@@ -1546,6 +1548,10 @@ func (shapeId ShapeID) EnableSensorEvents(flag bool) {
 		shape.flags = shape.flags | uint8(enableSensorEvents)
 	} else {
 		shape.flags = shape.flags &^ uint8(enableSensorEvents)
+	}
+	// Golem addition: see sensor.eventsEnabled.
+	if shape.sensorIndex != NullIndex {
+		arrayGet(world.sensors, int(shape.sensorIndex)).eventsEnabled = flag
 	}
 }
 

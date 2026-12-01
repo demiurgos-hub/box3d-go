@@ -295,3 +295,63 @@ func TestGolemTeleportMarginKeepsMovedBodiesFoundAndSensed(t *testing.T) {
 		}
 	}
 }
+
+func TestGolemSensorsWithoutEventsArePassedOver(t *testing.T) {
+	for _, workers := range []uint32{1, 4} {
+		t.Run(fmt.Sprint(workers), func(t *testing.T) {
+			d := DefaultWorldDef()
+			d.WorkerCount, d.Gravity = workers, Vec3Zero
+			w := CreateWorld(&d)
+			t.Cleanup(w.Destroy)
+
+			// Query sensors without events, each overlapping a visitor, above sensorParallelThreshold.
+			const count = 200
+			quiet := DefaultShapeDef()
+			quiet.IsSensor, quiet.EnableSensorEvents = true, false
+			vd := DefaultShapeDef()
+			vd.EnableSensorEvents = true
+			sensors := make([]ShapeID, count)
+			for i := range count {
+				x := float32(i) * 10
+				sensors[i] = motionStepBody(w, KinematicBody, Pos{X: x}, Vec3Zero).CreateSphereShape(&quiet, &Sphere{Radius: 2})
+				motionStepBody(w, KinematicBody, Pos{X: x, Z: 1}, Vec3Zero).CreateSphereShape(&vd, &Sphere{Radius: .5})
+			}
+			update := func(begin, end int32) SensorEvents {
+				t.Helper()
+				events, err := w.UpdateSensors()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if events.BeginCount != begin || events.EndCount != end {
+					t.Fatalf("events = %d begin, %d end; want %d, %d", events.BeginCount, events.EndCount, begin, end)
+				}
+				return events
+			}
+			update(0, 0)
+			update(0, 0)
+
+			// Enabling events reports the overlap, disabling drops it with an end, and the sensor then stays quiet.
+			sensors[7].EnableSensorEvents(true)
+			if events := update(1, 0); events.BeginEvents[0].SensorShapeId != sensors[7] {
+				t.Fatalf("begin names %v, want %v", events.BeginEvents[0].SensorShapeId, sensors[7])
+			}
+			update(0, 0)
+			sensors[7].EnableSensorEvents(false)
+			if events := update(0, 1); events.EndEvents[0].SensorShapeId != sensors[7] {
+				t.Fatalf("end names %v, want %v", events.EndEvents[0].SensorShapeId, sensors[7])
+			}
+			update(0, 0)
+			if overlaps := sensors[7].GetSensorCapacity(); overlaps != 0 {
+				t.Fatalf("a sensor without events keeps %d overlaps", overlaps)
+			}
+			sensors[7].EnableSensorEvents(true)
+			update(1, 0)
+
+			// A step sees the same state as the sensor-only evaluation.
+			w.Step(1./60, 1)
+			if stepped := w.GetSensorEvents(); stepped.BeginCount != 0 || stepped.EndCount != 0 {
+				t.Fatalf("step changed the overlap state: %+v", stepped)
+			}
+		})
+	}
+}

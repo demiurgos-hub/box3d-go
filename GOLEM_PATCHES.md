@@ -60,6 +60,16 @@ forms, the distance query itself reported one false overlap in 4,800 placements:
 a box hull 3.1 m outside a sphere, at distance zero after five iterations. The
 shortcuts reject that placement; the query is not changed here.
 
+Each sensor keeps a copy of its shape's `enableSensorEvents` flag, set on
+creation and by `Shape_EnableSensorEvents` and derived from the restored shape
+on snapshot restore. `b3SensorTask` passes over a sensor without events whose
+overlap arrays and hits are all empty before reading its shape or body: upstream
+would only swap two empty arrays and skip it without an event. Every non-solid
+shape is a sensor, so a world of query-only shapes holds tens of thousands of
+them, and that read cost a cache miss each on every pass. A sensor whose events
+were just disabled still holds overlaps, so it is evaluated once more and
+reports their ends as before.
+
 `WorldID.SetTeleportMargin` sets the least fat-bounds margin `SetTransform`
 gives a non-static body's shapes. The default, zero, keeps each shape's own
 margin, which is capped at 5 cm for solver motion, so a body its caller places
@@ -69,8 +79,10 @@ Focused tests cover evaluation with one and four workers against teleported and
 destroyed visitors, an untouched moving dynamic body and a following step; an
 unlisted sensor through teleports, stepping, type changes, disabling, shape
 replacement and queries; a tree that gains its first matching category; both
-bounds shortcuts against closed-form sphere, capsule and box distances; and
-bodies wandering under a teleport margin across three rebuild periods. These
+bounds shortcuts against closed-form sphere, capsule and box distances;
+sensors without events that are enabled, disabled and enabled again among two
+hundred quiet ones, with one and four workers; and bodies wandering under a
+teleport margin across three rebuild periods. These
 establish behaviour, not workload capacity.
 
 ## Height-field main diagonal and explicit quantization

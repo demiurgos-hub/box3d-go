@@ -1401,6 +1401,12 @@ func deserializeIntoShell(data []byte, world *world, rdr *recReader) bool {
 			desPodArray(r, &s.hits)
 			desPodArray(r, &s.overlaps1)
 			desPodArray(r, &s.overlaps2)
+			// Golem addition: sensor.eventsEnabled is derived from the restored shape, not serialized. A
+			// sensor naming no shape keeps the full evaluation path.
+			s.eventsEnabled = true
+			if id := int(s.shapeId); id >= 0 && id < len(world.shapes) {
+				s.eventsEnabled = world.shapes[id].flags&uint8(enableSensorEvents) != 0
+			}
 		}
 	}
 

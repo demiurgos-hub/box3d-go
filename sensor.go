@@ -27,6 +27,10 @@ type sensor struct {
 	overlaps1 []visitor
 	overlaps2 []visitor
 	shapeId   int32
+
+	// Golem addition: a copy of the sensor shape's enableSensorEvents flag, so b3SensorTask can pass over a
+	// sensor without events and without overlaps before reading its shape and body.
+	eventsEnabled bool
 }
 
 // sensorTaskContext is b3SensorTaskContext.
@@ -213,6 +217,15 @@ func sensorTask(startIndex, endIndex, workerIndex int, context any) {
 	trees := &world.broadPhase.trees
 	for sensorIndex := startIndex; sensorIndex < endIndex; sensorIndex++ {
 		sensor := arrayGet(world.sensors, sensorIndex)
+
+		// Golem addition: a sensor without events whose overlaps and hits are all empty would only swap two
+		// empty arrays below and skip itself without an event. Every non-solid query shape is such a sensor,
+		// so most of a placed world's sensors end here without their shape and body being read.
+		if sensor.eventsEnabled == false && len(sensor.overlaps1) == 0 && len(sensor.overlaps2) == 0 &&
+			len(sensor.hits) == 0 {
+			continue
+		}
+
 		sensorShape := arrayGet(world.shapes, int(sensor.shapeId))
 
 		// Swap overlap arrays
