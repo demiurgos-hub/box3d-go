@@ -669,7 +669,7 @@ func (bodyId BodyID) Destroy() {
 			destroySensor(world, shape)
 		}
 
-		destroyShapeProxy(shape, &world.broadPhase)
+		destroyShapeProxy(world, shape)
 
 		destroyShapeAllocations(world, shape)
 
@@ -1409,6 +1409,12 @@ func (bodyId BodyID) SetTransform(position Pos, rotation Quat) {
 		shape.aabb = aabb
 
 		shapeFatAABB := &world.fatAABBs[shapeId]
+
+		// Golem addition: the incremental sensor pass evaluates a moved sensor, and the sensors around the
+		// bounds a moved visitor holds in the broad-phase; see gatherDueSensors.
+		markSensorStale(world, shape)
+		noteVisitorChange(world, shape, *shapeFatAABB)
+
 		if shapeFatAABB.Contains(aabb) == false {
 			// Golem addition: a body placed every step outruns the solver's margin; see SetTeleportMargin.
 			margin := shape.aabbMargin
@@ -1422,6 +1428,7 @@ func (bodyId BodyID) SetTransform(position Pos, rotation Quat) {
 			if shape.proxyKey != NullIndex {
 				broadPhase.moveProxy(int(shape.proxyKey), fatAABB)
 			}
+			noteVisitorChange(world, shape, fatAABB)
 		}
 
 		shapeId = shape.nextShapeId
@@ -2054,7 +2061,9 @@ func (bodyId BodyID) SetType(typ BodyType) {
 		assert(shape.typ != CompoundShape, "shape->type != b3_compoundShape")
 
 		shapeId = shape.nextShapeId
-		destroyShapeProxy(shape, &world.broadPhase)
+		// Golem addition: see gatherDueSensors.
+		markSensorStale(world, shape)
+		destroyShapeProxy(world, shape)
 		forcePairCreation := true
 		createShapeProxy(world, shape, typ, transform, forcePairCreation)
 	}
@@ -2612,7 +2621,9 @@ func (bodyId BodyID) Disable() {
 	for shapeId != NullIndex {
 		shape := arrayGet(world.shapes, int(shapeId))
 		shapeId = shape.nextShapeId
-		destroyShapeProxy(shape, &world.broadPhase)
+		// Golem addition: see gatherDueSensors.
+		markSensorStale(world, shape)
+		destroyShapeProxy(world, shape)
 	}
 
 	// Disabled bodies are not in an island. If the island becomes empty it will be destroyed.
@@ -2666,6 +2677,8 @@ func (bodyId BodyID) Enable() {
 		shape := arrayGet(world.shapes, int(shapeId))
 		shapeId = shape.nextShapeId
 
+		// Golem addition: see gatherDueSensors.
+		markSensorStale(world, shape)
 		createShapeProxy(world, shape, proxyType, transform, forcePairCreation)
 	}
 

@@ -200,6 +200,15 @@ type world struct {
 	sensors []sensor
 	// Golem addition: the indices in sensors of the sensors the sensor pass evaluates; see listSensor.
 	listedSensors []int32
+	// Golem addition: the incremental sensor pass; see gatherDueSensors. dueSensors are the listed sensors the
+	// current pass evaluates and sensorChanges what changed around the others since the last pass.
+	// sensorsStale makes the next pass evaluate every listed sensor, fullSensorPass every pass, and
+	// sensorQueries counts the sensors the last pass queried.
+	dueSensors     []int32
+	sensorChanges  sensorChanges
+	sensorsStale   bool
+	fullSensorPass bool
+	sensorQueries  int
 
 	// Per thread storage
 	taskContexts       []taskContext
@@ -766,6 +775,8 @@ func (worldId WorldID) Destroy() {
 
 	arrayDestroy(&world.sensors)
 	world.listedSensors = nil
+	world.dueSensors = nil
+	world.sensorChanges = sensorChanges{}
 	arrayDestroy(&world.bodies)
 
 	shapeCapacity := len(world.shapes)
@@ -1319,6 +1330,8 @@ func (worldId WorldID) Step(timeStep float32, subStepCount int) {
 	}
 
 	world.locked = true
+	// Golem addition: see the sensor pass below.
+	world.sensorsStale = true
 
 	// Clear debug buffers
 	for i := 0; i < int(world.workerCount); i++ {
@@ -1428,7 +1441,11 @@ func (worldId WorldID) Step(timeStep float32, subStepCount int) {
 	// Update sensors
 	{
 		sensorTicks := GetTicks()
+		// Golem addition: a step moves bodies without telling the incremental sensor pass, so this pass and the
+		// one after it evaluate every listed sensor, as upstream does; see gatherDueSensors.
+		world.sensorsStale = true
 		overlapSensors(world)
+		world.sensorsStale = true
 		world.profile.Sensors = GetMilliseconds(sensorTicks)
 	}
 
@@ -2898,6 +2915,8 @@ func (worldId WorldID) SetCustomFilterCallback(fcn CustomFilterFcn, context any)
 	}
 	world.customFilterFcn = fcn
 	world.customFilterContext = context
+	// Golem addition: overlaps were found under the previous filter; see gatherDueSensors.
+	world.sensorsStale = true
 }
 
 // SetPreSolveCallback is b3World_SetPreSolveCallback: register the pre-solve callback. This is

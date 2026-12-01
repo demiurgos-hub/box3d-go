@@ -10,8 +10,8 @@ or implement character pushing through manual impulses.
 
 `WorldID.UpdateSensors` runs the sensor pass of `Step` on its own, for worlds
 whose bodies the caller places itself with `SetTransform` and never simulates.
-It clears the begin events, runs the unchanged `b3OverlapSensors`, swaps the end
-event buffers exactly as a step does and returns the events. No time passes and
+It clears the begin events, runs `b3OverlapSensors`, swaps the end event buffers
+exactly as a step does and returns the events. No time passes and
 no contact is created. A following `Step` continues from the same overlap state.
 Recorder worlds are rejected.
 
@@ -76,6 +76,48 @@ list at the sensor swapped into its slot; a snapshot restore rebuilds the list.
 A copied flag that is stale only in the enabled direction, as when a test writes
 shape flags directly, still takes the full evaluation path.
 
+The sensor pass is incremental between calls of `UpdateSensors`. Upstream
+queries the broad-phase for every sensor on every pass, so a static trigger
+tests the scenery inside it again each time and a world of idle bodies costs
+what a busy one does. A sensor reports a shape only while the shape's
+broad-phase bounds overlap the sensor's bounds and their filters accept each
+other, so a listed sensor now keeps its overlaps until one of these happened:
+
+- the sensor changed: `sensor.stale` is set by `SetTransform`, a proxy reset
+  (geometry setters), `SetFilter`, `EnableSensorEvents`, body disabling,
+  enabling and type changes, creation and joining the list;
+- a shape with a proxy and sensor events changed around it:
+  `noteVisitorChange` records the bounds the proxy held before the change and
+  after it, with the shape's filter, in `world.sensorChanges`. It is called by
+  `SetTransform`, also for a move that stays inside the fat bounds and never
+  reaches the tree, by `b3CreateShapeProxy`, `b3DestroyShapeProxy` (which takes
+  the world for this), `b3ResetProxy`, `SetFilter` under the old filter and the
+  new, and `EnableSensorEvents`;
+- something the record does not follow happened: `world.sensorsStale` is set by
+  `Step`, a snapshot restore, `SetCustomFilterCallback` and a ninth distinct
+  filter among the changes, and the next pass evaluates every listed sensor.
+  A set custom filter does the same on every pass, and so does every pass of a
+  step, so stepped worlds, recordings and replay evaluate as upstream does.
+
+`gatherDueSensors` builds `world.dueSensors` on the calling thread before the
+task runs: the stale sensors, those with hits, and those a recorded change
+meets by `b3ShouldShapesCollide` and overlapping bounds. `b3SensorTask` and
+`sensorParallelThreshold` range over that list, so a quiet pass wakes no
+worker. Changes are grouped by filter; each group is sorted along the axis it
+spreads widest on and a sensor compares only the bounds that can reach it
+there, at most `sensorChangeScan` (64) before it is evaluated without an
+answer. A group that outgrows `max(256, 4 x listed sensors)` keeps only its
+union. The check may evaluate a sensor that changes nothing, never the reverse,
+so events and their order are those of the full pass. A sensor that merged hits
+stays stale, because an overlap known only from a hit ends at the next pass; a
+disabled sensor and one without events stay stale until they are unlisted.
+
+A skipped sensor copies its current overlaps over its previous ones once
+(`sensor.settled`), which is what an evaluation that changes nothing leaves, so
+the stored state and the snapshot bytes are those of the full pass. Nothing of
+this is serialized. `world.fullSensorPass` keeps the full pass for tests and
+`world.sensorQueries` counts the sensors the last pass queried.
+
 `WorldID.SetTeleportMargin` sets the least fat-bounds margin `SetTransform`
 gives a non-static body's shapes. The default, zero, keeps each shape's own
 margin, which is capped at 5 cm for solver motion, so a body its caller places
@@ -89,8 +131,15 @@ bounds shortcuts against closed-form sphere, capsule and box distances;
 sensors without events that are enabled, disabled and enabled again among two
 hundred quiet ones, and listed and unlisted sensors destroyed in mixed order
 with the list checked after each change, with one and four workers; and bodies wandering under a
-teleport margin across three rebuild periods. These
-establish behaviour, not workload capacity.
+teleport margin across three rebuild periods. For the incremental pass, with one
+and four workers: two hundred idle sensors and visitors that cause no query; a
+visitor that leaves and enters a static sensor, once by a move the tree never
+sees; a moved sensor; a destroyed, recreated, disabled and enabled visitor; a
+body type change; filter, events-flag and geometry changes on either side; a
+mover no sensor accepts; a step, a custom filter; and six hundred randomized
+ticks of two worlds, one with `fullSensorPass`, compared on events in order,
+stored overlaps, `GetSensorData` and snapshot bytes across steps and restores.
+These establish behaviour, not workload capacity.
 
 ## Height-field main diagonal and explicit quantization
 

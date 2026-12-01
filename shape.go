@@ -383,6 +383,9 @@ func createShapeInternal(world *world, body *body, bodyTransform WorldTransform,
 		// Golem addition: see sensor.eventsEnabled and listSensor.
 		sensor.eventsEnabled = def.EnableSensorEvents
 		sensor.listIndex = NullIndex
+		// Golem addition: a new sensor has never been evaluated; see gatherDueSensors.
+		sensor.stale = true
+		sensor.settled = false
 		if sensor.eventsEnabled {
 			listSensor(world, shape.sensorIndex)
 		}
@@ -649,7 +652,7 @@ func destroyShapeInternal(world *world, shape *shape, body *body, wakeBodies boo
 	body.shapeCount -= 1
 
 	// Remove from broad-phase.
-	destroyShapeProxy(shape, &world.broadPhase)
+	destroyShapeProxy(world, shape)
 
 	// Destroy any contacts associated with the shape.
 	contactKey := body.headContactKey
@@ -1113,12 +1116,19 @@ func createShapeProxy(world *world, shape *shape, typ BodyType, transform WorldT
 	shape.proxyKey = int32(world.broadPhase.createProxy(typ, *fatAABB, shape.filter.CategoryBits, int(shape.id),
 		forcePairCreation))
 	assert(proxyType(int(shape.proxyKey)) < BodyTypeCount, "B3_PROXY_TYPE( shape->proxyKey ) < b3_bodyTypeCount")
+
+	// Golem addition: sensors around the new proxy may now report it; see gatherDueSensors. The shape's sensor
+	// index is not read here because a shape being created has none yet.
+	noteVisitorChange(world, shape, *fatAABB)
 }
 
 // destroyShapeProxy is b3DestroyShapeProxy.
-func destroyShapeProxy(shape *shape, bp *broadPhase) {
+// Golem addition: it takes the world, not the broad-phase alone, to tell the incremental sensor pass that the
+// sensors around the proxy lose a visitor; see gatherDueSensors.
+func destroyShapeProxy(world *world, shape *shape) {
 	if shape.proxyKey != NullIndex {
-		bp.destroyProxy(int(shape.proxyKey))
+		noteVisitorChange(world, shape, world.fatAABBs[shape.id])
+		world.broadPhase.destroyProxy(int(shape.proxyKey))
 		shape.proxyKey = NullIndex
 	}
 }
@@ -1472,11 +1482,17 @@ func resetProxy(world *world, shape *shape, wakeBodies bool, destroyProxy bool) 
 		}
 	}
 
+	// Golem addition: the shape's geometry or filter changed, which the incremental sensor pass must see for a
+	// sensor and for a visitor, at the bounds its proxy held and at those it gets; see gatherDueSensors.
+	markSensorStale(world, shape)
+	noteVisitorChange(world, shape, world.fatAABBs[shapeId])
+
 	transform := getBodyTransformQuick(world, body)
 	if shape.proxyKey != NullIndex {
 		proxyType := proxyType(int(shape.proxyKey))
 		fatAABB := &world.fatAABBs[shapeId]
 		updateShapeAABBs(shape, fatAABB, transform, proxyType)
+		noteVisitorChange(world, shape, *fatAABB)
 
 		if destroyProxy {
 			world.broadPhase.destroyProxy(int(shape.proxyKey))
@@ -1517,7 +1533,12 @@ func (shapeId ShapeID) SetFilter(filter Filter, invokeContacts bool) {
 		return
 	}
 
+	// Golem addition: sensors that accepted the old filter may lose the shape and sensors that accept the new one
+	// may gain it; a sensor whose own filter changed is evaluated. See gatherDueSensors.
+	markSensorStale(world, shape)
+	noteVisitorChange(world, shape, world.fatAABBs[shape.id])
 	shape.filter = filter
+	noteVisitorChange(world, shape, world.fatAABBs[shape.id])
 
 	if invokeContacts {
 		world.locked = true
@@ -1552,6 +1573,12 @@ func (shapeId ShapeID) EnableSensorEvents(flag bool) {
 	}
 
 	shape := getShape(world, shapeId)
+	// Golem addition: the flag decides whether sensors report the shape and whether a sensor reports anything,
+	// so the incremental sensor pass sees a change either way; see gatherDueSensors.
+	markSensorStale(world, shape)
+	if shape.proxyKey != NullIndex {
+		recordSensorChange(world, world.fatAABBs[shape.id], shape.filter)
+	}
 	if flag {
 		shape.flags = shape.flags | uint8(enableSensorEvents)
 	} else {

@@ -1408,6 +1408,10 @@ func deserializeIntoShell(data []byte, world *world, rdr *recReader) bool {
 				s.eventsEnabled = world.shapes[id].flags&uint8(enableSensorEvents) != 0
 			}
 		}
+		// Golem addition: the incremental sensor pass keeps nothing in a snapshot. The first pass after a restore
+		// evaluates every listed sensor; see gatherDueSensors.
+		world.sensorChanges.count = 0
+		world.sensorsStale = true
 		// Golem addition: world.listedSensors is rebuilt from the restored sensors, not serialized.
 		world.listedSensors = world.listedSensors[:0]
 		if r.ok {

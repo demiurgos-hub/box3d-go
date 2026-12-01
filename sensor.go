@@ -33,11 +33,18 @@ type sensor struct {
 	eventsEnabled bool
 	// Golem addition: the sensor's position in world.listedSensors, or NullIndex.
 	listIndex int32
+	// Golem addition: the sensor must be evaluated at the next pass whatever changed around it; see sensorIsDue.
+	stale bool
+	// Golem addition: overlaps1 already holds what overlaps2 holds, as after an evaluation that changed nothing.
+	settled bool
 }
 
 // sensorTaskContext is b3SensorTaskContext.
 type sensorTaskContext struct {
 	eventBits bitSet
+
+	// Golem addition: the sensors this worker queried in the pass.
+	queries int
 
 	// PORT: storage for the b3SensorQueryContext local of b3SensorTask.
 	queryContext sensorQueryContext
@@ -217,10 +224,10 @@ func sensorTask(startIndex, endIndex, workerIndex int, context any) {
 	assert(startIndex < endIndex, "startIndex < endIndex")
 
 	trees := &world.broadPhase.trees
-	// Golem addition: the task ranges over world.listedSensors, not every sensor; event bits stay keyed by
-	// sensor index.
-	for listIndex := startIndex; listIndex < endIndex; listIndex++ {
-		sensorIndex := int(world.listedSensors[listIndex])
+	// Golem addition: the task ranges over world.dueSensors, the listed sensors this pass must evaluate, not
+	// every sensor; event bits stay keyed by sensor index.
+	for dueIndex := startIndex; dueIndex < endIndex; dueIndex++ {
+		sensorIndex := int(world.dueSensors[dueIndex])
 		sensor := arrayGet(world.sensors, sensorIndex)
 
 		// Golem addition: a sensor without events whose overlaps and hits are all empty would only swap two
@@ -238,6 +245,10 @@ func sensorTask(startIndex, endIndex, workerIndex int, context any) {
 		sensor.overlaps2 = temp
 		arrayClear(&sensor.overlaps2)
 
+		// Golem addition: an overlap known only from a hit ends at the next pass unless the query finds it, so a
+		// sensor that merged hits is evaluated again.
+		mergedHits := len(sensor.hits) != 0
+
 		// Append sensor hits
 		arrayAppend(&sensor.overlaps2, sensor.hits)
 
@@ -250,6 +261,9 @@ func sensorTask(startIndex, endIndex, workerIndex int, context any) {
 				// This sensor is dropping all overlaps because it has been disabled.
 				setBit(&taskContext.eventBits, uint32(sensorIndex))
 			}
+			// Golem addition: nothing was queried, so the sensor stays due until it is evaluated or unlisted.
+			sensor.stale = true
+			sensor.settled = false
 			continue
 		}
 
@@ -303,11 +317,14 @@ func sensorTask(startIndex, endIndex, workerIndex int, context any) {
 		}
 		sensor.overlaps2 = sensor.overlaps2[:uniqueCount]
 
+		// Golem addition: changed records what the comparison below found, for sensor.settled.
+		changed := false
 		count1 := len(sensor.overlaps1)
 		count2 := len(sensor.overlaps2)
 		if count1 != count2 {
 			// something changed
 			setBit(&taskContext.eventBits, uint32(sensorIndex))
+			changed = true
 		} else {
 			for i := 0; i < count1; i++ {
 				s1 := &sensor.overlaps1[i]
@@ -316,10 +333,16 @@ func sensorTask(startIndex, endIndex, workerIndex int, context any) {
 				if s1.shapeId != s2.shapeId || s1.generation != s2.generation {
 					// something changed
 					setBit(&taskContext.eventBits, uint32(sensorIndex))
+					changed = true
 					break
 				}
 			}
 		}
+
+		// Golem addition: the overlaps now match the world, so the sensor rests until something changes around it.
+		sensor.stale = mergedHits
+		sensor.settled = changed == false
+		taskContext.queries++
 	}
 }
 
@@ -327,6 +350,9 @@ func sensorTask(startIndex, endIndex, workerIndex int, context any) {
 func overlapSensors(world *world) {
 	sensorCount := len(world.sensors)
 	if sensorCount == 0 {
+		// Golem addition: see gatherDueSensors.
+		world.sensorQueries = 0
+		clearSensorChanges(world)
 		return
 	}
 
@@ -334,20 +360,28 @@ func overlapSensors(world *world) {
 
 	for i := 0; i < int(world.workerCount); i++ {
 		setBitCountAndClear(&world.sensorTaskContexts[i].eventBits, uint32(sensorCount))
+		world.sensorTaskContexts[i].queries = 0
 	}
 
 	// Parallel-for sensors overlaps
-	// Golem addition: only listed sensors are evaluated, and a few of them cost less to evaluate here than
-	// to hand to the workers.
-	listedCount := len(world.listedSensors)
-	if listedCount == 0 {
+	// Golem addition: only the listed sensors that something changed around are evaluated, and a few of them cost
+	// less to evaluate here than to hand to the workers.
+	gatherDueSensors(world)
+	dueCount := len(world.dueSensors)
+	if dueCount == 0 {
 		// Nothing changes and no bit is set.
-	} else if listedCount < sensorParallelThreshold {
-		sensorTask(0, listedCount, 0, world)
+	} else if dueCount < sensorParallelThreshold {
+		sensorTask(0, dueCount, 0, world)
 	} else {
 		minRange := 16
-		parallelFor(world, sensorTask, listedCount, minRange, world, "sensors")
+		parallelFor(world, sensorTask, dueCount, minRange, world, "sensors")
 	}
+
+	world.sensorQueries = 0
+	for i := 0; i < int(world.workerCount); i++ {
+		world.sensorQueries += world.sensorTaskContexts[i].queries
+	}
+	clearSensorChanges(world)
 
 	bitSet := &world.sensorTaskContexts[0].eventBits
 	for i := 1; i < int(world.workerCount); i++ {
