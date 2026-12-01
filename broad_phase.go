@@ -34,6 +34,10 @@ type broadPhase struct {
 	// One tree for each body type.
 	trees [BodyTypeCount]DynamicTree
 
+	// Golem addition: every category bit a proxy of each tree has ever carried. Bits are never
+	// cleared, so a tree whose union misses a mask holds nothing that mask can match.
+	categories [BodyTypeCount]uint64
+
 	// The moved siblings gathered from the dynamic body tree.
 	// PORT: int* from the world stack allocator becomes a slice.
 	movedSiblings []int32
@@ -52,6 +56,10 @@ func (bp *broadPhase) markProxyMovedSerial(proxyKey int) {
 
 // markProxyMoved is b3BroadPhase_MarkProxyMoved.
 func (bp *broadPhase) markProxyMoved(proxyKey int, aabb AABB) {
+	// Golem addition: unlisted sensors have no proxy to move.
+	if proxyKey == NullIndex {
+		return
+	}
 	proxyType := proxyType(proxyKey)
 	proxyId := proxyId(proxyKey)
 	bp.trees[proxyType].markProxyMoved(proxyId, aabb)
@@ -96,6 +104,7 @@ func (bp *broadPhase) createProxy(proxyType BodyType, aabb AABB, categoryBits ui
 
 	mark := (proxyType != StaticBody || forcePairCreation)
 
+	bp.categories[proxyType] |= categoryBits
 	proxyId := createTreeProxyInternal(&bp.trees[proxyType], aabb, categoryBits, uint64(shapeIndex), mark)
 	proxyKey := proxyKey(proxyId, proxyType)
 	return proxyKey

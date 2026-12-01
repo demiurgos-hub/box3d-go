@@ -124,6 +124,10 @@ type stepScratch struct {
 type world struct {
 	speculativeCCD  speculativeCCDScratch
 	toiContinuation toiContinuationState
+	// teleportMargin is a Golem addition: see SetTeleportMargin.
+	teleportMargin float32
+	// sensorUpdates counts UpdateSensors calls, a Golem addition.
+	sensorUpdates   int
 	stack           stack
 	broadPhase      broadPhase
 	constraintGraph constraintGraph
@@ -3250,7 +3254,7 @@ func validateSolverSets(world *world) {
 						assert(int(shape.id) == shapeId, "shape->id == shapeId")
 						assert(shape.prevShapeId == prevShapeId, "shape->prevShapeId == prevShapeId")
 
-						if setIndex == disabledSet {
+						if setIndex == disabledSet || shape.flags&uint8(unlistedShape) != 0 {
 							assert(shape.proxyKey == NullIndex, "shape->proxyKey == B3_NULL_INDEX")
 						} else if setIndex == staticSet {
 							assert(proxyType(int(shape.proxyKey)) == StaticBody, "B3_PROXY_TYPE( shape->proxyKey ) == b3_staticBody")

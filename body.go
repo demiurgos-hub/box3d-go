@@ -1410,7 +1410,12 @@ func (bodyId BodyID) SetTransform(position Pos, rotation Quat) {
 
 		shapeFatAABB := &world.fatAABBs[shapeId]
 		if shapeFatAABB.Contains(aabb) == false {
-			fatAABB := aabb.Inflate(shape.aabbMargin)
+			// Golem addition: a body placed every step outruns the solver's margin; see SetTeleportMargin.
+			margin := shape.aabbMargin
+			if body.typ != StaticBody {
+				margin = MaxFloat(margin, world.teleportMargin)
+			}
+			fatAABB := aabb.Inflate(margin)
 			*shapeFatAABB = fatAABB
 
 			// The body could be disabled

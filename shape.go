@@ -24,6 +24,8 @@ const (
 	enablePreSolveEvents  shapeFlags = 0x10
 	// 0x20 is free, it was the enlarged AABB flag before the broad-phase marked the tree
 	enableSpeculative shapeFlags = 0x40
+	// Golem addition: a sensor without a broad-phase proxy. See ShapeDef.Unlisted.
+	unlistedShape shapeFlags = 0x80
 )
 
 // shape is b3Shape.
@@ -314,6 +316,10 @@ func createShapeInternal(world *world, body *body, bodyTransform WorldTransform,
 	}
 	if def.EnableSpeculativeContact {
 		shape.flags |= uint8(enableSpeculative)
+	}
+	if def.Unlisted {
+		assert(def.IsSensor, "def->unlisted requires def->isSensor")
+		shape.flags |= uint8(unlistedShape)
 	}
 	shape.proxyKey = NullIndex
 	shape.localCentroid = getShapeCentroid(shape)
@@ -1087,6 +1093,11 @@ func createShapeProxy(world *world, shape *shape, typ BodyType, transform WorldT
 
 	fatAABB := &world.fatAABBs[shape.id]
 	updateShapeAABBs(shape, fatAABB, transform, typ)
+
+	// Golem addition: an unlisted sensor only needs its own bounds to search the trees.
+	if shape.flags&uint8(unlistedShape) != 0 {
+		return
+	}
 
 	// Create proxies in the broad-phase.
 	shape.proxyKey = int32(world.broadPhase.createProxy(typ, *fatAABB, shape.filter.CategoryBits, int(shape.id),

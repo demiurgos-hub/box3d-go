@@ -385,7 +385,8 @@ var _ = Describe("RecordingGoldenTest", func() {
 		}{
 			{ExplosionDef{}, 5},
 			{BodyDef{}, 20},
-			{ShapeDef{}, 18},
+			// Golem's Unlisted is deliberately unrecorded: the format mirrors upstream's.
+			{ShapeDef{}, 19},
 			{JointDef{}, 12},
 			{ParallelJointDef{}, 4},
 			{DistanceJointDef{}, 13},

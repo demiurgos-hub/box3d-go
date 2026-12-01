@@ -495,6 +495,12 @@ type ShapeDef struct {
 	// Only convex shapes may act as sensor visitors.
 	EnableSensorEvents bool
 
+	// Golem addition: keep a sensor out of the broad-phase. It still reports the shapes it overlaps, but
+	// no query returns it, no other sensor reports it and it takes part in no pair. Large sensors on
+	// moving bodies otherwise slow every tree search and every transform change around them. Requires
+	// IsSensor. Recordings and the text dump do not carry this option.
+	Unlisted bool
+
 	// Enable contact events for this shape. Only applies to kinematic and dynamic bodies. Ignored for sensors. False by default.
 	EnableContactEvents bool
 

@@ -2438,6 +2438,11 @@ func solve(world *world, stepContext *stepContext) {
 				shape := &shapeArray[shapeId]
 
 				proxyKey := int(shape.proxyKey)
+				// Golem addition: unlisted sensors have no proxy to enlarge.
+				if proxyKey == NullIndex {
+					shapeId = int(shape.nextShapeId)
+					continue
+				}
 				proxyId := proxyId(proxyKey)
 				validate(proxyType(proxyKey) == DynamicBody, "B3_PROXY_TYPE( proxyKey ) == b3_dynamicBody")
 

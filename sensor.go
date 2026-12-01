@@ -46,12 +46,24 @@ type sensorQueryContext struct {
 	sensor      *sensor
 	sensorShape *shape
 	transform   Transform
+
+	// Golem addition: a sphere sensor's world centre and radius, for sphereSensorAABB.
+	sphere       bool
+	sphereCenter Vec3
+	sphereRadius float32
 }
 
 // overlapSensor is b3OverlapSensor.
 func overlapSensor(sensorShape *shape, sensorTransform Transform, visitorShape *shape,
 	visitorTransform Transform) bool {
 	typ := sensorShape.typ
+
+	// Golem addition: a sphere sensor settles most visitors from bounding spheres.
+	if typ == SphereShape {
+		if overlap, settled := sphereSensorBounds(&sensorShape.sphere, sensorTransform, visitorShape, visitorTransform); settled {
+			return overlap
+		}
+	}
 
 	proxy := makeShapeProxy(visitorShape)
 
@@ -158,9 +170,15 @@ func sensorQueryCallback(proxyId int, userData uint64, context any) bool {
 		}
 	}
 
-	otherTransform := ToRelativeTransform(getBodyTransform(world, int(otherShape.bodyId)), PosZero)
-
-	overlap := overlapSensor(sensorShape, queryContext.transform, otherShape, otherTransform)
+	// Golem addition: most visitors of a sphere sensor are settled by their bounds alone.
+	overlap, settled := false, false
+	if queryContext.sphere {
+		overlap, settled = sphereSensorAABB(queryContext.sphereCenter, queryContext.sphereRadius, otherShape.aabb)
+	}
+	if settled == false {
+		otherTransform := ToRelativeTransform(getBodyTransform(world, int(otherShape.bodyId)), PosZero)
+		overlap = overlapSensor(sensorShape, queryContext.transform, otherShape, otherTransform)
+	}
 	if overlap == false {
 		return true
 	}
@@ -230,14 +248,22 @@ func sensorTask(startIndex, endIndex, workerIndex int, context any) {
 			transform:   transform,
 		}
 		queryContext := &taskContext.queryContext
+		if sensorShape.typ == SphereShape {
+			queryContext.sphere = true
+			queryContext.sphereCenter = TransformPoint(transform, sensorShape.sphere.Center)
+			queryContext.sphereRadius = sensorShape.sphere.Radius
+		}
 
 		assert(int(sensorShape.sensorIndex) == sensorIndex, "sensorShape->sensorIndex == sensorIndex")
 		queryBounds := sensorShape.aabb
 
 		// Query all trees
-		trees[0].Query(queryBounds, sensorShape.filter.MaskBits, false, sensorQueryCallback, queryContext)
-		trees[1].Query(queryBounds, sensorShape.filter.MaskBits, false, sensorQueryCallback, queryContext)
-		trees[2].Query(queryBounds, sensorShape.filter.MaskBits, false, sensorQueryCallback, queryContext)
+		// Golem addition: skip a tree that never held a category the sensor's mask accepts.
+		for i := range trees {
+			if world.broadPhase.categories[i]&sensorShape.filter.MaskBits != 0 {
+				trees[i].Query(queryBounds, sensorShape.filter.MaskBits, false, sensorQueryCallback, queryContext)
+			}
+		}
 
 		// Sort the overlaps to enable finding begin and end events.
 		// PORT: libc qsort becomes the ported QSORT (qsort.go). Neither is stable, but entries with

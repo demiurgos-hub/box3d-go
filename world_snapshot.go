@@ -1439,6 +1439,13 @@ func deserializeIntoShell(data []byte, world *world, rdr *recReader) bool {
 
 		for t := 0; t < int(BodyTypeCount); t++ {
 			desTree(r, &bp.trees[t])
+			// Golem addition: the category union is derived state.
+			bp.categories[t] = 0
+			if r.ok {
+				for i := range bp.trees[t].Proxies {
+					bp.categories[t] |= bp.trees[t].Proxies[i].CategoryBits
+				}
+			}
 		}
 		desHashSet(r, &bp.pairSet)
 		// The gathered moved siblings are per step scratch and stay at the shell's NULL

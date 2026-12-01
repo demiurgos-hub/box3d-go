@@ -6,6 +6,59 @@ Original MIT attribution and port notes remain intact. This fork uses Go 1.27.1
 and float32 positions, geometry and simulation. It does not change default cast semantics
 or implement character pushing through manual impulses.
 
+## Sensor evaluation without stepping
+
+`WorldID.UpdateSensors` runs the sensor pass of `Step` on its own, for worlds
+whose bodies the caller places itself with `SetTransform` and never simulates.
+It clears the begin events, runs the unchanged `b3OverlapSensors`, swaps the end
+event buffers exactly as a step does and returns the events. No time passes and
+no contact is created. A following `Step` continues from the same overlap state.
+Recorder worlds are rejected.
+
+A step rebuilds the stale parts of its moving trees after the pair search. A
+world that is only ever evaluated would keep a kinematic tree shaped by
+reinsertion alone, so `UpdateSensors` fully rebuilds that tree every
+`sensorTreeRebuildPeriod` (64) calls. It does so only while the dynamic tree is
+empty: the pair search reads the moved marks a rebuild clears, and every pair
+involves a dynamic shape.
+
+`ShapeDef.Unlisted` keeps a sensor out of the broad-phase. The shape keeps its
+bounds and sensor state, so it reports its visitors as before, but no query
+returns it, no other sensor reports it and it joins no pair. Large sensors on
+moving bodies otherwise deepen every tree search around them and are reinserted
+on almost every transform change. `b3CreateShapeProxy` returns after updating
+the bounds; `markProxyMoved`, the bullet bounds pass and the world validation
+accept the missing proxy. Recordings and the text dump do not carry the option;
+the recording tripwire counts the field deliberately.
+
+`broadPhase.categories` holds, per tree, every category bit a proxy has ever
+carried. `b3SensorTask` skips a tree whose union misses the sensor's mask,
+because the trees test categories at leaves only: a sensor that looks for
+moving shapes no longer walks every static leaf under it. The union is never
+narrowed and is recomputed from the proxies when a snapshot is restored.
+
+A sphere sensor settles most visitors from bounds before the distance query:
+`sphereSensorAABB` from the visitor's world bounds, then `sphereSensorBounds`
+from its enclosing and inscribed spheres. Each shortcut decides only when the
+answer lies more than 1 mm from the overlap boundary and otherwise falls through
+to the unchanged `b3OverlapSensor`. While checking the shortcuts against closed
+forms, the distance query itself reported one false overlap in 4,800 placements:
+a box hull 3.1 m outside a sphere, at distance zero after five iterations. The
+shortcuts reject that placement; the query is not changed here.
+
+`WorldID.SetTeleportMargin` sets the least fat-bounds margin `SetTransform`
+gives a non-static body's shapes. The default, zero, keeps each shape's own
+margin, which is capped at 5 cm for solver motion, so a body its caller places
+every step is reinserted in its tree almost every step.
+
+Focused tests cover evaluation with one and four workers against teleported and
+destroyed visitors, an untouched moving dynamic body and a following step; an
+unlisted sensor through teleports, stepping, type changes, disabling, shape
+replacement and queries; a tree that gains its first matching category; both
+bounds shortcuts against closed-form sphere, capsule and box distances; and
+bodies wandering under a teleport margin across three rebuild periods. These
+establish behaviour, not workload capacity.
+
 ## Height-field main diagonal and explicit quantization
 
 `HeightFieldDef.MainDiagonal` splits every cell along its
