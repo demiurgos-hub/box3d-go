@@ -170,6 +170,12 @@ func schedulerEnqueueTask(task TaskCallback, taskContext any, userContext any, n
 	return schedulerTask
 }
 
+// finishSpinLimit is how many times schedulerFinishTask rechecks an unfinished task before it
+// yields. A yield hands the calling goroutine to the Go scheduler, which usually resumes it on
+// another thread with cold caches; the workers normally finish their last block within the spin.
+// The yield stays so a caller that holds the only processor still lets the workers run.
+const finishSpinLimit = 1 << 16
+
 // schedulerFinishTask is b3SchedulerFinishTask.
 func schedulerFinishTask(userTask any, userContext any) {
 	// PORT: a nil interface and a nil *schedulerTask both count as NULL.
@@ -183,9 +189,19 @@ func schedulerFinishTask(userTask any, userContext any) {
 	// Main thread helps execute any available work while waiting for the
 	// target task to complete. This keeps the main thread from idling when
 	// background threads are busy on other tasks from the same phase.
+	// Golem addition: the caller rechecks the task finishSpinLimit times before it yields.
+	spun := false
 	for atomicLoadInt(&waitTask.status) != schedulerComplete {
-		if schedulerExecuteOne(scheduler) == false {
-			Yield()
+		if schedulerExecuteOne(scheduler) {
+			spun = false
+			continue
 		}
+		if spun == false {
+			spun = true
+			for i := 0; i < finishSpinLimit && atomicLoadInt(&waitTask.status) != schedulerComplete; i++ {
+			}
+			continue
+		}
+		Yield()
 	}
 }

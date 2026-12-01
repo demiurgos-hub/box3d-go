@@ -42,6 +42,15 @@ the calling thread, in `Step` and `UpdateSensors` alike: waking the workers
 takes longer than the evaluation they would share. Events are unchanged; the
 task bit sets are merged as before.
 
+`schedulerFinishTask` rechecks an unfinished task `finishSpinLimit` (65,536)
+times before it yields, where upstream yields at once. Its `b3Yield` is an OS
+thread yield that keeps the caller on its thread; the port's is
+`runtime.Gosched`, which queues the calling goroutine and usually resumes it on
+another thread with cold caches. A caller that waits only for a worker's last
+block paid that on every parallel-for, which cost more than a sensor pass of a
+thousand sensors saved. The yield remains for a caller that holds the only
+processor. Results do not depend on it.
+
 A sphere sensor settles most visitors from bounds before the distance query:
 `sphereSensorAABB` from the visitor's world bounds, then `sphereSensorBounds`
 from its enclosing and inscribed spheres. Each shortcut decides only when the
