@@ -320,8 +320,13 @@ func overlapSensors(world *world) {
 	}
 
 	// Parallel-for sensors overlaps
-	minRange := 16
-	parallelFor(world, sensorTask, sensorCount, minRange, world, "sensors")
+	// Golem addition: a few sensors cost less to evaluate here than to hand to the workers.
+	if sensorCount < sensorParallelThreshold {
+		sensorTask(0, sensorCount, 0, world)
+	} else {
+		minRange := 16
+		parallelFor(world, sensorTask, sensorCount, minRange, world, "sensors")
+	}
 
 	bitSet := &world.sensorTaskContexts[0].eventBits
 	for i := 1; i < int(world.workerCount); i++ {

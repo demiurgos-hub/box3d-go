@@ -6,6 +6,10 @@ import "errors"
 // ErrSensorUpdateInvalid reports a world that cannot evaluate sensors on its own.
 var ErrSensorUpdateInvalid = errors.New("box3d: invalid sensor update")
 
+// sensorParallelThreshold is the sensor count from which the sensor pass uses the world's workers.
+// Below it, waking them takes longer than the evaluation they would share.
+const sensorParallelThreshold = 128
+
 // sensorTreeRebuildPeriod is how many sensor updates pass between rebuilds of the kinematic tree.
 const sensorTreeRebuildPeriod = 64
 

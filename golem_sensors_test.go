@@ -13,7 +13,8 @@ func TestGolemUpdateSensorsEvaluatesWithoutStepping(t *testing.T) {
 			w := CreateWorld(&d)
 			t.Cleanup(w.Destroy)
 
-			const count = 64
+			// Above sensorParallelThreshold, so four workers share the pass.
+			const count = 160
 			sd := DefaultShapeDef()
 			sd.IsSensor, sd.EnableSensorEvents = true, true
 			vd := DefaultShapeDef()

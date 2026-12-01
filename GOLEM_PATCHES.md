@@ -37,6 +37,11 @@ because the trees test categories at leaves only: a sensor that looks for
 moving shapes no longer walks every static leaf under it. The union is never
 narrowed and is recomputed from the proxies when a snapshot is restored.
 
+The sensor pass evaluates fewer than `sensorParallelThreshold` (128) sensors on
+the calling thread, in `Step` and `UpdateSensors` alike: waking the workers
+takes longer than the evaluation they would share. Events are unchanged; the
+task bit sets are merged as before.
+
 A sphere sensor settles most visitors from bounds before the distance query:
 `sphereSensorAABB` from the visitor's world bounds, then `sphereSensorBounds`
 from its enclosing and inscribed spheres. Each shortcut decides only when the
