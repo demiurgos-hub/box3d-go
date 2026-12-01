@@ -198,6 +198,8 @@ type world struct {
 
 	// This is a dense array of sensor data.
 	sensors []sensor
+	// Golem addition: the indices in sensors of the sensors the sensor pass evaluates; see listSensor.
+	listedSensors []int32
 
 	// Per thread storage
 	taskContexts       []taskContext
@@ -763,6 +765,7 @@ func (worldId WorldID) Destroy() {
 	}
 
 	arrayDestroy(&world.sensors)
+	world.listedSensors = nil
 	arrayDestroy(&world.bodies)
 
 	shapeCapacity := len(world.shapes)

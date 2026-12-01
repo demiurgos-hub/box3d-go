@@ -355,3 +355,115 @@ func TestGolemSensorsWithoutEventsArePassedOver(t *testing.T) {
 		})
 	}
 }
+
+// golemCheckListedSensors fails unless world.listedSensors holds exactly the sensors that need evaluation, each
+// knowing its position.
+func golemCheckListedSensors(t *testing.T, id WorldID) {
+	t.Helper()
+	w := getWorldFromId(id)
+	for i, sensorIndex := range w.listedSensors {
+		if got := w.sensors[sensorIndex].listIndex; got != int32(i) {
+			t.Fatalf("listed sensor %d at %d records position %d", sensorIndex, i, got)
+		}
+	}
+	listed := 0
+	for i := range w.sensors {
+		s := &w.sensors[i]
+		if s.listIndex != NullIndex {
+			listed++
+		} else if sensorNeedsEvaluation(s) {
+			t.Fatalf("sensor %d needs evaluation but is not listed", i)
+		}
+	}
+	if listed != len(w.listedSensors) {
+		t.Fatalf("%d sensors record a position, %d are listed", listed, len(w.listedSensors))
+	}
+}
+
+func TestGolemListedSensorsSurviveDestruction(t *testing.T) {
+	for _, workers := range []uint32{1, 4} {
+		t.Run(fmt.Sprint(workers), func(t *testing.T) {
+			d := DefaultWorldDef()
+			d.WorkerCount, d.Gravity = workers, Vec3Zero
+			w := CreateWorld(&d)
+			t.Cleanup(w.Destroy)
+
+			// Every third sensor has events; all of them overlap a visitor. 400 sensors leave more than
+			// sensorParallelThreshold listed.
+			const count = 400
+			loud, quiet := DefaultShapeDef(), DefaultShapeDef()
+			loud.IsSensor, loud.EnableSensorEvents = true, true
+			quiet.IsSensor, quiet.EnableSensorEvents = true, false
+			vd := DefaultShapeDef()
+			vd.EnableSensorEvents = true
+			sensors := make([]ShapeID, count)
+			visitors := make([]BodyID, count)
+			evented := 0
+			for i := range count {
+				def := &quiet
+				if i%3 == 0 {
+					def = &loud
+					evented++
+				}
+				x := float32(i) * 10
+				sensors[i] = motionStepBody(w, KinematicBody, Pos{X: x}, Vec3Zero).CreateSphereShape(def, &Sphere{Radius: 2})
+				visitors[i] = motionStepBody(w, KinematicBody, Pos{X: x, Z: 1}, Vec3Zero)
+				visitors[i].CreateSphereShape(&vd, &Sphere{Radius: .5})
+			}
+			golemCheckListedSensors(t, w)
+			update := func(begin, end int32) {
+				t.Helper()
+				events, err := w.UpdateSensors()
+				if err != nil {
+					t.Fatal(err)
+				}
+				if events.BeginCount != begin || events.EndCount != end {
+					t.Fatalf("events = %d begin, %d end; want %d, %d", events.BeginCount, events.EndCount, begin, end)
+				}
+				golemCheckListedSensors(t, w)
+			}
+			update(int32(evented), 0)
+
+			// Destroying sensors swaps others into their slots, listed or not; a destroyed evented sensor
+			// ends its overlap.
+			destroyedEvented := 0
+			alive := make([]bool, count)
+			for i := range alive {
+				alive[i] = true
+			}
+			for _, i := range []int{count - 1, 0, 1, 2, 199, 200, 201, 333, 3, count - 2} {
+				if i%3 == 0 {
+					destroyedEvented++
+				}
+				sensors[i].GetBody().Destroy()
+				alive[i] = false
+				golemCheckListedSensors(t, w)
+			}
+			update(0, int32(destroyedEvented))
+
+			// Disabling one sensor's events ends its overlap once; it leaves the list after the next pass.
+			disabled := 6
+			sensors[disabled].EnableSensorEvents(false)
+			update(0, 1)
+			update(0, 0)
+			if getWorldFromId(w).sensors[sensors[disabled].getSensorIndexForTest()].listIndex != NullIndex {
+				t.Fatal("a sensor without events and without overlaps stayed listed")
+			}
+
+			// Moving every visitor away ends the remaining evented overlaps.
+			remaining := 0
+			for i := range count {
+				if alive[i] && i%3 == 0 && i != disabled {
+					remaining++
+				}
+				visitors[i].SetTransform(Pos{X: float32(i) * 10, Z: 6}, QuatIdentity)
+			}
+			update(0, int32(remaining))
+		})
+	}
+}
+
+// getSensorIndexForTest returns the shape's index in world.sensors.
+func (shapeId ShapeID) getSensorIndexForTest() int32 {
+	return getShape(getWorld(int(shapeId.World0)), shapeId).sensorIndex
+}

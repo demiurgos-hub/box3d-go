@@ -62,13 +62,19 @@ shortcuts reject that placement; the query is not changed here.
 
 Each sensor keeps a copy of its shape's `enableSensorEvents` flag, set on
 creation and by `Shape_EnableSensorEvents` and derived from the restored shape
-on snapshot restore. `b3SensorTask` passes over a sensor without events whose
-overlap arrays and hits are all empty before reading its shape or body: upstream
-would only swap two empty arrays and skip it without an event. Every non-solid
-shape is a sensor, so a world of query-only shapes holds tens of thousands of
-them, and that read cost a cache miss each on every pass. A sensor whose events
-were just disabled still holds overlaps, so it is evaluated once more and
-reports their ends as before.
+on snapshot restore. Every non-solid shape is a sensor, so a world of query-only
+shapes holds tens of thousands of sensors without events, which upstream visits
+on every pass only to swap two empty arrays and skip them without an event.
+`world.listedSensors` holds the indices of the sensors that need evaluation: a
+sensor with events, or one still holding overlaps or hits. The sensor pass and
+`sensorParallelThreshold` range over that list, so a pass costs what the
+sensors that can report anything cost. Event bits stay keyed by sensor index, so
+events keep their order. A sensor joins the list on creation with events and
+when its events are enabled; a sensor whose events were disabled leaves it after
+the pass that reported its ends. Destroying a sensor unlists it and repoints the
+list at the sensor swapped into its slot; a snapshot restore rebuilds the list.
+A copied flag that is stale only in the enabled direction, as when a test writes
+shape flags directly, still takes the full evaluation path.
 
 `WorldID.SetTeleportMargin` sets the least fat-bounds margin `SetTransform`
 gives a non-static body's shapes. The default, zero, keeps each shape's own
@@ -81,7 +87,8 @@ unlisted sensor through teleports, stepping, type changes, disabling, shape
 replacement and queries; a tree that gains its first matching category; both
 bounds shortcuts against closed-form sphere, capsule and box distances;
 sensors without events that are enabled, disabled and enabled again among two
-hundred quiet ones, with one and four workers; and bodies wandering under a
+hundred quiet ones, and listed and unlisted sensors destroyed in mixed order
+with the list checked after each change, with one and four workers; and bodies wandering under a
 teleport margin across three rebuild periods. These
 establish behaviour, not workload capacity.
 

@@ -52,6 +52,10 @@ func sensorTestWorld(workerCount int, enqueue EnqueueTaskCallback, finish Finish
 		s.sensorIndex = int32(i)
 
 		w.sensors[i].shapeId = int32(i)
+		// Golem addition: what shape creation records for a sensor with events.
+		w.sensors[i].eventsEnabled = true
+		w.sensors[i].listIndex = NullIndex
+		listSensor(w, int32(i))
 	}
 	return w
 }

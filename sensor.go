@@ -31,6 +31,8 @@ type sensor struct {
 	// Golem addition: a copy of the sensor shape's enableSensorEvents flag, so b3SensorTask can pass over a
 	// sensor without events and without overlaps before reading its shape and body.
 	eventsEnabled bool
+	// Golem addition: the sensor's position in world.listedSensors, or NullIndex.
+	listIndex int32
 }
 
 // sensorTaskContext is b3SensorTaskContext.
@@ -215,14 +217,16 @@ func sensorTask(startIndex, endIndex, workerIndex int, context any) {
 	assert(startIndex < endIndex, "startIndex < endIndex")
 
 	trees := &world.broadPhase.trees
-	for sensorIndex := startIndex; sensorIndex < endIndex; sensorIndex++ {
+	// Golem addition: the task ranges over world.listedSensors, not every sensor; event bits stay keyed by
+	// sensor index.
+	for listIndex := startIndex; listIndex < endIndex; listIndex++ {
+		sensorIndex := int(world.listedSensors[listIndex])
 		sensor := arrayGet(world.sensors, sensorIndex)
 
 		// Golem addition: a sensor without events whose overlaps and hits are all empty would only swap two
 		// empty arrays below and skip itself without an event. Every non-solid query shape is such a sensor,
 		// so most of a placed world's sensors end here without their shape and body being read.
-		if sensor.eventsEnabled == false && len(sensor.overlaps1) == 0 && len(sensor.overlaps2) == 0 &&
-			len(sensor.hits) == 0 {
+		if sensorNeedsEvaluation(sensor) == false {
 			continue
 		}
 
@@ -333,12 +337,16 @@ func overlapSensors(world *world) {
 	}
 
 	// Parallel-for sensors overlaps
-	// Golem addition: a few sensors cost less to evaluate here than to hand to the workers.
-	if sensorCount < sensorParallelThreshold {
-		sensorTask(0, sensorCount, 0, world)
+	// Golem addition: only listed sensors are evaluated, and a few of them cost less to evaluate here than
+	// to hand to the workers.
+	listedCount := len(world.listedSensors)
+	if listedCount == 0 {
+		// Nothing changes and no bit is set.
+	} else if listedCount < sensorParallelThreshold {
+		sensorTask(0, listedCount, 0, world)
 	} else {
 		minRange := 16
-		parallelFor(world, sensorTask, sensorCount, minRange, world, "sensors")
+		parallelFor(world, sensorTask, listedCount, minRange, world, "sensors")
 	}
 
 	bitSet := &world.sensorTaskContexts[0].eventBits
@@ -430,6 +438,14 @@ func overlapSensors(world *world) {
 			word = word & (word - 1)
 		}
 	}
+
+	// Golem addition: a sensor whose events were disabled leaves the list once it holds nothing more to end.
+	for i := len(world.listedSensors) - 1; i >= 0; i-- {
+		sensorIndex := world.listedSensors[i]
+		if sensorNeedsEvaluation(&world.sensors[sensorIndex]) == false {
+			unlistSensor(world, sensorIndex)
+		}
+	}
 }
 
 // destroySensor is b3DestroySensor.
@@ -458,11 +474,15 @@ func destroySensor(world *world, sensorShape *shape) {
 	arrayDestroy(&sensor.overlaps1)
 	arrayDestroy(&sensor.overlaps2)
 
+	// Golem addition: see listSensor.
+	unlistSensor(world, sensorShape.sensorIndex)
+
 	movedIndex := arrayRemoveSwap(&world.sensors, int(sensorShape.sensorIndex))
 	if movedIndex != NullIndex {
 		// Fixup moved sensor
 		movedSensor := arrayGet(world.sensors, int(sensorShape.sensorIndex))
 		otherSensorShape := arrayGet(world.shapes, int(movedSensor.shapeId))
 		otherSensorShape.sensorIndex = sensorShape.sensorIndex
+		movedListedSensor(world, sensorShape.sensorIndex)
 	}
 }

@@ -1408,6 +1408,16 @@ func deserializeIntoShell(data []byte, world *world, rdr *recReader) bool {
 				s.eventsEnabled = world.shapes[id].flags&uint8(enableSensorEvents) != 0
 			}
 		}
+		// Golem addition: world.listedSensors is rebuilt from the restored sensors, not serialized.
+		world.listedSensors = world.listedSensors[:0]
+		if r.ok {
+			for i := range world.sensors {
+				world.sensors[i].listIndex = NullIndex
+				if sensorNeedsEvaluation(&world.sensors[i]) {
+					listSensor(world, int32(i))
+				}
+			}
+		}
 	}
 
 	// 9. Islands

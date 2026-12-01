@@ -380,8 +380,12 @@ func createShapeInternal(world *world, body *body, bodyTransform WorldTransform,
 		arrayCreateN(&sensor.overlaps1, 16)
 		arrayCreateN(&sensor.overlaps2, 16)
 		sensor.shapeId = int32(shapeId)
-		// Golem addition: see sensor.eventsEnabled.
+		// Golem addition: see sensor.eventsEnabled and listSensor.
 		sensor.eventsEnabled = def.EnableSensorEvents
+		sensor.listIndex = NullIndex
+		if sensor.eventsEnabled {
+			listSensor(world, shape.sensorIndex)
+		}
 	} else {
 		shape.sensorIndex = NullIndex
 	}
@@ -686,12 +690,16 @@ func destroyShapeInternal(world *world, shape *shape, body *body, wakeBodies boo
 		arrayDestroy(&sensor.overlaps1)
 		arrayDestroy(&sensor.overlaps2)
 
+		// Golem addition: see listSensor.
+		unlistSensor(world, shape.sensorIndex)
+
 		movedIndex := arrayRemoveSwap(&world.sensors, int(shape.sensorIndex))
 		if movedIndex != NullIndex {
 			// Fixup moved sensor
 			movedSensor := arrayGet(world.sensors, int(shape.sensorIndex))
 			otherSensorShape := arrayGet(world.shapes, int(movedSensor.shapeId))
 			otherSensorShape.sensorIndex = shape.sensorIndex
+			movedListedSensor(world, shape.sensorIndex)
 		}
 	}
 
@@ -1549,9 +1557,13 @@ func (shapeId ShapeID) EnableSensorEvents(flag bool) {
 	} else {
 		shape.flags = shape.flags &^ uint8(enableSensorEvents)
 	}
-	// Golem addition: see sensor.eventsEnabled.
+	// Golem addition: see sensor.eventsEnabled and listSensor. A sensor whose events are disabled stays listed
+	// until the sensor pass has ended its overlaps.
 	if shape.sensorIndex != NullIndex {
 		arrayGet(world.sensors, int(shape.sensorIndex)).eventsEnabled = flag
+		if flag {
+			listSensor(world, shape.sensorIndex)
+		}
 	}
 }
 

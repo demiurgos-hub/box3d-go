@@ -129,3 +129,45 @@ func (id WorldID) SetTeleportMargin(margin float32) error {
 	w.teleportMargin = margin
 	return nil
 }
+
+// sensorNeedsEvaluation reports whether the sensor pass must visit the sensor: it has events, or it still holds
+// overlaps or hits whose ends it must report. Every other sensor would only swap two empty overlap arrays.
+func sensorNeedsEvaluation(s *sensor) bool {
+	return s.eventsEnabled || len(s.overlaps1) != 0 || len(s.overlaps2) != 0 || len(s.hits) != 0
+}
+
+// listSensor adds the sensor at sensorIndex to world.listedSensors, the sensors the sensor pass evaluates. Every
+// non-solid shape is a sensor, so a world of query-only shapes holds far more sensors than it has with events;
+// walking only the listed ones keeps the pass proportional to the sensors that can report anything.
+func listSensor(world *world, sensorIndex int32) {
+	s := &world.sensors[sensorIndex]
+	if s.listIndex != NullIndex {
+		return
+	}
+	s.listIndex = int32(len(world.listedSensors))
+	world.listedSensors = append(world.listedSensors, sensorIndex)
+}
+
+// unlistSensor removes the sensor at sensorIndex from world.listedSensors, if it is listed.
+func unlistSensor(world *world, sensorIndex int32) {
+	s := &world.sensors[sensorIndex]
+	listIndex := s.listIndex
+	if listIndex == NullIndex {
+		return
+	}
+	last := int32(len(world.listedSensors) - 1)
+	moved := world.listedSensors[last]
+	world.listedSensors[listIndex] = moved
+	world.listedSensors = world.listedSensors[:last]
+	if listIndex != last {
+		world.sensors[moved].listIndex = listIndex
+	}
+	s.listIndex = NullIndex
+}
+
+// movedListedSensor points the list at the sensor that a removal swapped into sensorIndex.
+func movedListedSensor(world *world, sensorIndex int32) {
+	if listIndex := world.sensors[sensorIndex].listIndex; listIndex != NullIndex {
+		world.listedSensors[listIndex] = sensorIndex
+	}
+}
