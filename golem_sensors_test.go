@@ -703,275 +703,302 @@ func golemSensorImage(w *world) ([]byte, *Recording) {
 }
 
 func TestGolemIncrementalSensorsMatchTheFullPass(t *testing.T) {
-	for _, workers := range []uint32{1, 4} {
-		t.Run(fmt.Sprint(workers), func(t *testing.T) {
-			// World 0 evaluates incrementally, world 1 queries every listed sensor on every pass as upstream does.
-			var ids [2]WorldID
-			var worlds [2]*world
-			for k := range ids {
-				d := DefaultWorldDef()
-				d.WorkerCount, d.Gravity, d.EnableSleep = workers, Vec3Zero, false
-				ids[k] = CreateWorld(&d)
-				t.Cleanup(ids[k].Destroy)
-				if err := ids[k].SetTeleportMargin(.75); err != nil {
-					t.Fatal(err)
-				}
-				worlds[k] = getWorldFromId(ids[k])
-			}
-			worlds[1].fullSensorPass = true
-
-			random := rand.New(rand.NewPCG(7, uint64(workers)))
-			const extent = 120
-			filters := []Filter{
-				{CategoryBits: 1, MaskBits: 0xF},
-				{CategoryBits: 2, MaskBits: 0xF},
-				{CategoryBits: 4, MaskBits: 1 | 8},
-				{CategoryBits: 8, MaskBits: 2 | 4},
-				{CategoryBits: 2, MaskBits: 0xF, GroupIndex: -1},
-				{CategoryBits: 1, MaskBits: 0, GroupIndex: 3},
-			}
-			pick := func() Filter { return filters[random.IntN(len(filters))] }
-			place := func() Pos {
-				return Pos{X: random.Float32() * extent, Y: random.Float32() * 4, Z: random.Float32() * extent}
-			}
-			box := MakeBoxHull(.4, .9, .4)
-			big := MakeBoxHull(6, 3, 6)
-
-			// A twin is a kinematic body with a hit shape and, for most, an unlisted detection sphere, as the
-			// beings of the game are. Every tenth is a static listed trigger box instead.
-			var twins []*golemSensorTwin
-			addSensor := func(twin *golemSensorTwin) {
-				twin.hasSensor, twin.sensorEvents = true, random.IntN(8) != 0
-				twin.sensorFilter, twin.radius = pick(), 2+random.Float32()*5
-				sd := DefaultShapeDef()
-				sd.IsSensor, sd.EnableSensorEvents, sd.Unlisted, sd.Filter = true, twin.sensorEvents, true, twin.sensorFilter
+	// The layouts spread the bodies over an area, up a column and on one spot, which the grid that files the
+	// changes of a pass lays its cells out by.
+	for _, layout := range []string{"area", "column", "spot"} {
+		for _, workers := range []uint32{1, 4} {
+			t.Run(fmt.Sprintf("%s/%d", layout, workers), func(t *testing.T) {
+				// World 0 evaluates incrementally, world 1 queries every listed sensor on every pass as upstream does.
+				var ids [2]WorldID
+				var worlds [2]*world
 				for k := range ids {
-					twin.sensor[k] = twin.body[k].CreateSphereShape(&sd, &Sphere{Radius: twin.radius})
-				}
-			}
-			spawn := func() {
-				twin := &golemSensorTwin{alive: true, enabled: true, position: place(), filter: pick()}
-				trigger := len(twins)%10 == 9
-				twin.moves = !trigger
-				twin.events = trigger || random.IntN(6) != 0
-				vd := DefaultShapeDef()
-				vd.EnableSensorEvents, vd.Filter = twin.events, twin.filter
-				vd.IsSensor = trigger
-				kind := random.IntN(3)
-				for k := range ids {
-					if trigger {
-						twin.body[k] = motionStepBody(ids[k], StaticBody, twin.position, Vec3Zero)
-						twin.shape[k] = twin.body[k].CreateHullShape(&vd, &big.Base)
-						continue
+					d := DefaultWorldDef()
+					d.WorkerCount, d.Gravity, d.EnableSleep = workers, Vec3Zero, false
+					ids[k] = CreateWorld(&d)
+					t.Cleanup(ids[k].Destroy)
+					if err := ids[k].SetTeleportMargin(.75); err != nil {
+						t.Fatal(err)
 					}
-					twin.body[k] = motionStepBody(ids[k], KinematicBody, twin.position, Vec3Zero)
-					switch kind {
-					case 0:
-						twin.shape[k] = twin.body[k].CreateHullShape(&vd, &box.Base)
-					case 1:
-						twin.shape[k] = twin.body[k].CreateCapsuleShape(&vd, &Capsule{Center2: Vec3{Y: 1.2}, Radius: .4})
-					default:
-						twin.shape[k] = twin.body[k].CreateSphereShape(&vd, &Sphere{Radius: .5})
-					}
+					worlds[k] = getWorldFromId(ids[k])
 				}
-				if !trigger && random.IntN(4) != 0 {
-					addSensor(twin)
-				}
-				twins = append(twins, twin)
-			}
-			for range 260 {
-				spawn()
-			}
+				worlds[1].fullSensorPass = true
 
-			var visitorIDs [2][64]ShapeID
-			queries := [2]int{}
-			compare := func(tick int, step bool) {
-				t.Helper()
-				var events [2]SensorEvents
-				for k := range ids {
-					if step {
-						ids[k].Step(1./60, 1)
-						events[k] = ids[k].GetSensorEvents()
-					} else {
-						var err error
-						if events[k], err = ids[k].UpdateSensors(); err != nil {
-							t.Fatal(err)
-						}
+				random := rand.New(rand.NewPCG(7, uint64(workers)))
+				const extent = 120
+				filters := []Filter{
+					{CategoryBits: 1, MaskBits: 0xF},
+					{CategoryBits: 2, MaskBits: 0xF},
+					{CategoryBits: 4, MaskBits: 1 | 8},
+					{CategoryBits: 8, MaskBits: 2 | 4},
+					{CategoryBits: 2, MaskBits: 0xF, GroupIndex: -1},
+					{CategoryBits: 1, MaskBits: 0, GroupIndex: 3},
+				}
+				pick := func() Filter { return filters[random.IntN(len(filters))] }
+				place := func() Pos {
+					switch layout {
+					case "column":
+						return Pos{X: random.Float32(), Y: random.Float32() * 3 * extent, Z: random.Float32()}
+					case "spot":
+						return Pos{X: random.Float32(), Y: random.Float32(), Z: random.Float32()}
 					}
-					queries[k] += worlds[k].sensorQueries
+					return Pos{X: random.Float32() * extent, Y: random.Float32() * 4, Z: random.Float32() * extent}
 				}
-				same := func(a, b ShapeID) bool { return a.Index1 == b.Index1 && a.Generation == b.Generation }
-				if events[0].BeginCount != events[1].BeginCount || events[0].EndCount != events[1].EndCount {
-					t.Fatalf("tick %d: %d begin and %d end events, the full pass has %d and %d", tick,
-						events[0].BeginCount, events[0].EndCount, events[1].BeginCount, events[1].EndCount)
-				}
-				for i, event := range events[0].BeginEvents {
-					if other := events[1].BeginEvents[i]; !same(event.SensorShapeId, other.SensorShapeId) || !same(event.VisitorShapeId, other.VisitorShapeId) {
-						t.Fatalf("tick %d: begin event %d is %+v, the full pass has %+v", tick, i, event, other)
-					}
-				}
-				for i, event := range events[0].EndEvents {
-					if other := events[1].EndEvents[i]; !same(event.SensorShapeId, other.SensorShapeId) || !same(event.VisitorShapeId, other.VisitorShapeId) {
-						t.Fatalf("tick %d: end event %d is %+v, the full pass has %+v", tick, i, event, other)
-					}
-				}
-				// The stored overlap state, which a snapshot serializes, is the same sensor by sensor.
-				if len(worlds[0].sensors) != len(worlds[1].sensors) {
-					t.Fatalf("tick %d: %d sensors, the full pass has %d", tick, len(worlds[0].sensors), len(worlds[1].sensors))
-				}
-				for i := range worlds[0].sensors {
-					a, b := &worlds[0].sensors[i], &worlds[1].sensors[i]
-					if !slices.Equal(a.overlaps1, b.overlaps1) || !slices.Equal(a.overlaps2, b.overlaps2) || !slices.Equal(a.hits, b.hits) {
-						t.Fatalf("tick %d: sensor %d holds %v then %v, the full pass holds %v then %v", tick, i,
-							a.overlaps1, a.overlaps2, b.overlaps1, b.overlaps2)
+				box := MakeBoxHull(.4, .9, .4)
+				big := MakeBoxHull(6, 3, 6)
+				// A slab wide enough to span many cells of the grid the changes are filed in.
+				slab := MakeBoxHull(25, .5, 25)
+
+				// A twin is a kinematic body with a hit shape and, for most, an unlisted detection sphere, as the
+				// beings of the game are. Every tenth is a static listed trigger box instead.
+				var twins []*golemSensorTwin
+				addSensor := func(twin *golemSensorTwin) {
+					twin.hasSensor, twin.sensorEvents = true, random.IntN(8) != 0
+					twin.sensorFilter, twin.radius = pick(), 2+random.Float32()*5
+					sd := DefaultShapeDef()
+					sd.IsSensor, sd.EnableSensorEvents, sd.Unlisted, sd.Filter = true, twin.sensorEvents, true, twin.sensorFilter
+					for k := range ids {
+						twin.sensor[k] = twin.body[k].CreateSphereShape(&sd, &Sphere{Radius: twin.radius})
 					}
 				}
-				for _, twin := range twins {
-					if !twin.alive {
-						continue
+				spawn := func() {
+					twin := &golemSensorTwin{alive: true, enabled: true, position: place(), filter: pick()}
+					trigger := len(twins)%10 == 9
+					twin.moves = !trigger
+					twin.events = trigger || random.IntN(6) != 0
+					vd := DefaultShapeDef()
+					vd.EnableSensorEvents, vd.Filter = twin.events, twin.filter
+					vd.IsSensor = trigger
+					kind := random.IntN(3)
+					slabbed := len(twins)%25 == 12
+					if slabbed {
+						kind = 3
 					}
-					for _, shapes := range [][2]ShapeID{twin.shape, twin.sensor} {
-						if shapes[0] == (ShapeID{}) {
+					for k := range ids {
+						if trigger {
+							twin.body[k] = motionStepBody(ids[k], StaticBody, twin.position, Vec3Zero)
+							twin.shape[k] = twin.body[k].CreateHullShape(&vd, &big.Base)
 							continue
 						}
-						counts := [2]int{}
-						for k := range ids {
-							counts[k] = shapes[k].GetSensorData(visitorIDs[k][:])
+						twin.body[k] = motionStepBody(ids[k], KinematicBody, twin.position, Vec3Zero)
+						switch kind {
+						case 3:
+							twin.shape[k] = twin.body[k].CreateHullShape(&vd, &slab.Base)
+						case 0:
+							twin.shape[k] = twin.body[k].CreateHullShape(&vd, &box.Base)
+						case 1:
+							twin.shape[k] = twin.body[k].CreateCapsuleShape(&vd, &Capsule{Center2: Vec3{Y: 1.2}, Radius: .4})
+						default:
+							twin.shape[k] = twin.body[k].CreateSphereShape(&vd, &Sphere{Radius: .5})
 						}
-						if counts[0] != counts[1] {
-							t.Fatalf("tick %d: a sensor reports %d overlaps, the full pass %d", tick, counts[0], counts[1])
+					}
+					if !trigger && !slabbed && random.IntN(4) != 0 {
+						addSensor(twin)
+					}
+					twins = append(twins, twin)
+				}
+				for range 260 {
+					spawn()
+				}
+
+				var visitorIDs [2][64]ShapeID
+				queries := [2]int{}
+				compare := func(tick int, step bool) {
+					t.Helper()
+					var events [2]SensorEvents
+					for k := range ids {
+						if step {
+							ids[k].Step(1./60, 1)
+							events[k] = ids[k].GetSensorEvents()
+						} else {
+							var err error
+							if events[k], err = ids[k].UpdateSensors(); err != nil {
+								t.Fatal(err)
+							}
 						}
-						for i := range counts[0] {
-							if !same(visitorIDs[0][i], visitorIDs[1][i]) {
-								t.Fatalf("tick %d: overlap %d is %v, the full pass has %v", tick, i, visitorIDs[0][i], visitorIDs[1][i])
+						queries[k] += worlds[k].sensorQueries
+					}
+					same := func(a, b ShapeID) bool { return a.Index1 == b.Index1 && a.Generation == b.Generation }
+					if events[0].BeginCount != events[1].BeginCount || events[0].EndCount != events[1].EndCount {
+						t.Fatalf("tick %d: %d begin and %d end events, the full pass has %d and %d", tick,
+							events[0].BeginCount, events[0].EndCount, events[1].BeginCount, events[1].EndCount)
+					}
+					for i, event := range events[0].BeginEvents {
+						if other := events[1].BeginEvents[i]; !same(event.SensorShapeId, other.SensorShapeId) || !same(event.VisitorShapeId, other.VisitorShapeId) {
+							t.Fatalf("tick %d: begin event %d is %+v, the full pass has %+v", tick, i, event, other)
+						}
+					}
+					for i, event := range events[0].EndEvents {
+						if other := events[1].EndEvents[i]; !same(event.SensorShapeId, other.SensorShapeId) || !same(event.VisitorShapeId, other.VisitorShapeId) {
+							t.Fatalf("tick %d: end event %d is %+v, the full pass has %+v", tick, i, event, other)
+						}
+					}
+					// The stored overlap state, which a snapshot serializes, is the same sensor by sensor.
+					if len(worlds[0].sensors) != len(worlds[1].sensors) {
+						t.Fatalf("tick %d: %d sensors, the full pass has %d", tick, len(worlds[0].sensors), len(worlds[1].sensors))
+					}
+					for i := range worlds[0].sensors {
+						a, b := &worlds[0].sensors[i], &worlds[1].sensors[i]
+						if !slices.Equal(a.overlaps1, b.overlaps1) || !slices.Equal(a.overlaps2, b.overlaps2) || !slices.Equal(a.hits, b.hits) {
+							t.Fatalf("tick %d: sensor %d holds %v then %v, the full pass holds %v then %v", tick, i,
+								a.overlaps1, a.overlaps2, b.overlaps1, b.overlaps2)
+						}
+					}
+					for _, twin := range twins {
+						if !twin.alive {
+							continue
+						}
+						for _, shapes := range [][2]ShapeID{twin.shape, twin.sensor} {
+							if shapes[0] == (ShapeID{}) {
+								continue
+							}
+							counts := [2]int{}
+							for k := range ids {
+								counts[k] = shapes[k].GetSensorData(visitorIDs[k][:])
+							}
+							if counts[0] != counts[1] {
+								t.Fatalf("tick %d: a sensor reports %d overlaps, the full pass %d", tick, counts[0], counts[1])
+							}
+							for i := range counts[0] {
+								if !same(visitorIDs[0][i], visitorIDs[1][i]) {
+									t.Fatalf("tick %d: overlap %d is %v, the full pass has %v", tick, i, visitorIDs[0][i], visitorIDs[1][i])
+								}
 							}
 						}
 					}
 				}
-			}
 
-			compare(-1, false)
-			for tick := range 600 {
-				// Most ticks move a few beings a step; some move many, some nothing at all.
-				movers := random.IntN(12)
-				switch random.IntN(10) {
-				case 0:
-					movers = 0
-				case 1:
-					movers = len(twins) / 2
+				// On one spot every sensor holds every body, which makes a tick slow to compare.
+				ticks := 600
+				if layout == "spot" {
+					ticks = 150
 				}
-				for range movers {
-					twin := twins[random.IntN(len(twins))]
-					if !twin.alive || (!twin.moves && random.IntN(20) != 0) {
-						continue
+				compare(-1, false)
+				for tick := range ticks {
+					// Most ticks move a few beings a step; some move many, some nothing at all.
+					movers := random.IntN(12)
+					switch random.IntN(10) {
+					case 0:
+						movers = 0
+					case 1:
+						movers = len(twins) / 2
 					}
-					if random.IntN(12) == 0 {
-						twin.position = place()
-					} else {
-						twin.position.X += random.Float32() - .5
-						twin.position.Z += random.Float32() - .5
+					for range movers {
+						twin := twins[random.IntN(len(twins))]
+						if !twin.alive || (!twin.moves && random.IntN(20) != 0) {
+							continue
+						}
+						if random.IntN(12) == 0 {
+							twin.position = place()
+						} else {
+							twin.position.X += random.Float32() - .5
+							twin.position.Z += random.Float32() - .5
+							if layout == "column" {
+								twin.position.Y += 4*random.Float32() - 2
+							}
+						}
+						rotation := MakeQuatFromAxisAngle(Vec3{Y: 1}, random.Float32()*6)
+						for k := range ids {
+							twin.body[k].SetTransform(twin.position, rotation)
+						}
 					}
-					rotation := MakeQuatFromAxisAngle(Vec3{Y: 1}, random.Float32()*6)
-					for k := range ids {
-						twin.body[k].SetTransform(twin.position, rotation)
-					}
-				}
-				for range random.IntN(3) {
-					twin := twins[random.IntN(len(twins))]
-					if !twin.alive {
-						if random.IntN(2) == 0 {
+					for range random.IntN(3) {
+						twin := twins[random.IntN(len(twins))]
+						if !twin.alive {
+							if random.IntN(2) == 0 {
+								spawn()
+							}
+							continue
+						}
+						switch random.IntN(9) {
+						case 0:
+							for k := range ids {
+								twin.body[k].Destroy()
+							}
+							twin.alive = false
+						case 1:
+							twin.enabled = !twin.enabled
+							for k := range ids {
+								if twin.enabled {
+									twin.body[k].Enable()
+								} else {
+									twin.body[k].Disable()
+								}
+							}
+						case 2:
+							twin.filter = pick()
+							invoke := random.IntN(2) == 0
+							for k := range ids {
+								twin.shape[k].SetFilter(twin.filter, invoke)
+							}
+						case 3:
+							twin.events = !twin.events
+							for k := range ids {
+								twin.shape[k].EnableSensorEvents(twin.events)
+							}
+						case 4:
+							if twin.hasSensor {
+								twin.sensorFilter = pick()
+								for k := range ids {
+									twin.sensor[k].SetFilter(twin.sensorFilter, false)
+								}
+							}
+						case 5:
+							if twin.hasSensor {
+								twin.sensorEvents = !twin.sensorEvents
+								for k := range ids {
+									twin.sensor[k].EnableSensorEvents(twin.sensorEvents)
+								}
+							}
+						case 6:
+							if twin.hasSensor {
+								twin.radius = 2 + random.Float32()*5
+								for k := range ids {
+									twin.sensor[k].SetSphere(&Sphere{Radius: twin.radius})
+								}
+							}
+						case 7:
+							if twin.hasSensor {
+								for k := range ids {
+									twin.sensor[k].Destroy(false)
+									twin.sensor[k] = ShapeID{}
+								}
+								twin.hasSensor = false
+							} else if twin.moves {
+								addSensor(twin)
+							}
+						case 8:
 							spawn()
 						}
-						continue
 					}
-					switch random.IntN(9) {
-					case 0:
-						for k := range ids {
-							twin.body[k].Destroy()
-						}
-						twin.alive = false
-					case 1:
-						twin.enabled = !twin.enabled
-						for k := range ids {
-							if twin.enabled {
-								twin.body[k].Enable()
-							} else {
-								twin.body[k].Disable()
-							}
-						}
-					case 2:
-						twin.filter = pick()
-						invoke := random.IntN(2) == 0
-						for k := range ids {
-							twin.shape[k].SetFilter(twin.filter, invoke)
-						}
-					case 3:
-						twin.events = !twin.events
-						for k := range ids {
-							twin.shape[k].EnableSensorEvents(twin.events)
-						}
-					case 4:
-						if twin.hasSensor {
-							twin.sensorFilter = pick()
-							for k := range ids {
-								twin.sensor[k].SetFilter(twin.sensorFilter, false)
-							}
-						}
-					case 5:
-						if twin.hasSensor {
-							twin.sensorEvents = !twin.sensorEvents
-							for k := range ids {
-								twin.sensor[k].EnableSensorEvents(twin.sensorEvents)
-							}
-						}
-					case 6:
-						if twin.hasSensor {
-							twin.radius = 2 + random.Float32()*5
-							for k := range ids {
-								twin.sensor[k].SetSphere(&Sphere{Radius: twin.radius})
-							}
-						}
-					case 7:
-						if twin.hasSensor {
-							for k := range ids {
-								twin.sensor[k].Destroy(false)
-								twin.sensor[k] = ShapeID{}
-							}
-							twin.hasSensor = false
-						} else if twin.moves {
-							addSensor(twin)
-						}
-					case 8:
-						spawn()
-					}
-				}
 
-				switch {
-				case tick%97 == 96:
-					// A step continues from the state the passes left, and the passes from the state it leaves.
-					compare(tick, true)
-				case tick == 250 || tick == 251:
-					// Each world restores its own snapshot: nothing of the incremental pass is serialized, and
-					// both images are the same bytes.
-					var images [2][]byte
-					for k := range ids {
-						image, rec := golemSensorImage(worlds[k])
-						if !deserializeIntoShell(image, worlds[k], snapTestReader(rec)) {
-							t.Fatalf("tick %d: world %d did not restore its snapshot", tick, k)
+					switch {
+					case tick%97 == 96:
+						// A step continues from the state the passes left, and the passes from the state it leaves.
+						compare(tick, true)
+					case tick == 250 || tick == 251:
+						// Each world restores its own snapshot: nothing of the incremental pass is serialized, and
+						// both images are the same bytes.
+						var images [2][]byte
+						for k := range ids {
+							image, rec := golemSensorImage(worlds[k])
+							if !deserializeIntoShell(image, worlds[k], snapTestReader(rec)) {
+								t.Fatalf("tick %d: world %d did not restore its snapshot", tick, k)
+							}
+							images[k] = image
 						}
-						images[k] = image
+						if !bytes.Equal(images[0], images[1]) {
+							t.Fatalf("tick %d: the snapshots differ", tick)
+						}
+						compare(tick, false)
+					default:
+						compare(tick, false)
 					}
-					if !bytes.Equal(images[0], images[1]) {
-						t.Fatalf("tick %d: the snapshots differ", tick)
-					}
-					compare(tick, false)
-				default:
-					compare(tick, false)
 				}
-			}
-			if queries[0]*2 > queries[1] {
-				t.Fatalf("the incremental passes queried %d sensors, the full passes %d", queries[0], queries[1])
-			}
-		})
+				// On one spot every sensor holds every mover, so there is nothing to skip.
+				if layout != "spot" && queries[0]*2 > queries[1] {
+					t.Fatalf("the incremental passes queried %d sensors, the full passes %d", queries[0], queries[1])
+				}
+			})
+		}
 	}
 }

@@ -103,12 +103,20 @@ other, so a listed sensor now keeps its overlaps until one of these happened:
 task runs: the stale sensors, those with hits, and those a recorded change
 meets by `b3ShouldShapesCollide` and overlapping bounds. `b3SensorTask` and
 `sensorParallelThreshold` range over that list, so a quiet pass wakes no
-worker. Changes are grouped by filter; each group is sorted along the axis it
-spreads widest on and a sensor compares only the bounds that can reach it
-there, at most `sensorChangeScan` (64) before it is evaluated without an
-answer. A group that outgrows `max(256, 4 x listed sensors)` keeps only its
-union. The check may evaluate a sensor that changes nothing, never the reverse,
-so events and their order are those of the full pass. A sensor that merged hits
+worker. Changes are grouped by filter, and each group files its bounds in a
+grid over the two axes it spreads widest on, built when the first sensor of a
+pass asks (`indexSensorChanges`). The grid takes its size from the changes: as
+many cells as there are changed bounds, in the proportions of the area they
+cover, and no cell smaller than the average changed bounds. A sensor compares
+the changes filed under the cells it touches, exactly; bounds that span more
+than `sensorChangeSpan` (16) cells are kept aside and compared with every
+sensor, and a sensor that touches as many cells as there are changes compares
+them all. A first version sorted the changes along one axis instead, which made
+a standing sensor compare every change in its stripe across the whole map and
+cost more than the skipped evaluations saved once half the bodies moved. A
+group that outgrows `max(256, 4 x listed sensors)` keeps only its union. The
+check may evaluate a sensor that changes nothing, never the reverse, so events
+and their order are those of the full pass. A sensor that merged hits
 stays stale, because an overlap known only from a hit ends at the next pass; a
 disabled sensor and one without events stay stale until they are unlisted.
 
@@ -136,9 +144,11 @@ and four workers: two hundred idle sensors and visitors that cause no query; a
 visitor that leaves and enters a static sensor, once by a move the tree never
 sees; a moved sensor; a destroyed, recreated, disabled and enabled visitor; a
 body type change; filter, events-flag and geometry changes on either side; a
-mover no sensor accepts; a step, a custom filter; and six hundred randomized
-ticks of two worlds, one with `fullSensorPass`, compared on events in order,
-stored overlaps, `GetSensorData` and snapshot bytes across steps and restores.
+mover no sensor accepts; a step, a custom filter; and randomized ticks of two
+worlds, one with `fullSensorPass`, compared on events in order, stored
+overlaps, `GetSensorData` and snapshot bytes across steps and restores, with
+the bodies spread over an area, up a column and on one spot, and slabs wide
+enough to span many grid cells among them.
 These establish behaviour, not workload capacity.
 
 ## Height-field main diagonal and explicit quantization

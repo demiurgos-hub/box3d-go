@@ -1,12 +1,7 @@
 // Golem additions to Box3D-Go. SPDX-License-Identifier: MIT
 package box3d
 
-import (
-	"cmp"
-	"errors"
-	"slices"
-	"sort"
-)
+import "errors"
 
 // ErrSensorUpdateInvalid reports a world that cannot evaluate sensors on its own.
 var ErrSensorUpdateInvalid = errors.New("box3d: invalid sensor update")
@@ -198,9 +193,9 @@ const (
 	sensorChangeFilters = 8
 	// sensorChangeFloor is the least number of changed bounds a filter keeps before it falls back to their union.
 	sensorChangeFloor = 256
-	// sensorChangeScan is how many changed bounds one sensor compares before it is evaluated without an answer:
-	// comparing many more would cost what the evaluation of a small sensor does.
-	sensorChangeScan = 64
+	// sensorChangeSpan is how many grid cells one changed bounds is filed under at most. A larger one is kept
+	// aside and compared with every sensor.
+	sensorChangeSpan = 16
 )
 
 // sensorChangeGroup holds the changes of one pass to shapes that share a filter.
@@ -208,14 +203,25 @@ type sensorChangeGroup struct {
 	filter Filter
 	// bounds is the union of every changed bounds, including those dropped on overflow.
 	bounds AABB
-	// boxes are the changed bounds, sorted by keys once the pass begins.
+	// boxes are the changed bounds.
 	boxes []AABB
-	// keys are the lower bounds of boxes along axis, and reach is the widest of boxes along it.
-	keys  []float32
-	axis  int
-	reach float32
 	// overflow means boxes is incomplete and bounds alone decides.
 	overflow bool
+
+	// The grid files boxes by where they lie in bounds along the two axes bounds is widest on, so that a sensor
+	// compares only the changes near it. It has about one cell per changed bounds, none smaller than the average
+	// of them, and is built when the first sensor of a pass asks; see indexSensorChanges.
+	indexed        bool
+	axisU, axisV   int
+	countU, countV int
+	// A coordinate x lies in cell (x - origin) * scale along its axis, clamped to the grid.
+	originU, originV float32
+	scaleU, scaleV   float32
+	// cellBoxes[cellStart[c]:cellStart[c+1]] are the indices in boxes filed under cell c = u + v*countU.
+	cellStart []int32
+	cellBoxes []int32
+	// wide are the indices of the boxes that span more than sensorChangeSpan cells.
+	wide []int32
 }
 
 // sensorChanges is what changed since the last sensor pass among the shapes sensors can report.
@@ -250,10 +256,11 @@ func recordSensorChange(world *world, bounds AABB, filter Filter) {
 	} else {
 		group.bounds = group.bounds.Union(bounds)
 	}
+	group.indexed = false
 	if group.overflow {
 		return
 	}
-	// Sorting far more bounds than the pass has sensors would cost more than evaluating them.
+	// Filing far more bounds than the pass has sensors would cost more than evaluating them.
 	if len(group.boxes) >= max(sensorChangeFloor, 4*len(world.listedSensors)) {
 		group.overflow = true
 		return
@@ -293,37 +300,123 @@ func axisValue(v Vec3, axis int) float32 {
 	return v.Z
 }
 
-// sortSensorChanges orders each group's bounds along the axis they spread widest on, so that a sensor compares
-// only the few that can reach it.
-func sortSensorChanges(world *world) {
-	changes := &world.sensorChanges
-	for i := 0; i < changes.count; i++ {
-		group := &changes.groups[i]
-		if group.overflow {
+// sensorChangeCell returns the cell of a coordinate along one grid axis. It never decreases as the coordinate
+// grows, so two intervals that share a point share a cell.
+func sensorChangeCell(x, origin, scale float32, count int) int {
+	cell := (x - origin) * scale
+	if cell >= float32(count) {
+		return count - 1
+	}
+	if cell > 0 {
+		return int(cell)
+	}
+	return 0
+}
+
+// cells returns the grid cells the bounds touch, each range inclusive.
+func (group *sensorChangeGroup) cells(bounds AABB) (u0, u1, v0, v1 int) {
+	u0 = sensorChangeCell(axisValue(bounds.LowerBound, group.axisU), group.originU, group.scaleU, group.countU)
+	u1 = sensorChangeCell(axisValue(bounds.UpperBound, group.axisU), group.originU, group.scaleU, group.countU)
+	v0 = sensorChangeCell(axisValue(bounds.LowerBound, group.axisV), group.originV, group.scaleV, group.countV)
+	v1 = sensorChangeCell(axisValue(bounds.UpperBound, group.axisV), group.originV, group.scaleV, group.countV)
+	return
+}
+
+// indexSensorChanges builds the group's grid. Its size comes from the changes themselves: as many cells as there
+// are changed bounds, laid out in the proportions of the area they cover, and no cell smaller than the average
+// changed bounds, so that a change is filed under a few cells and a cell holds a few changes.
+func indexSensorChanges(group *sensorChangeGroup) {
+	group.indexed = true
+	boxes := group.boxes
+	extent := Sub(group.bounds.UpperBound, group.bounds.LowerBound)
+	// The grid ignores the axis the changes spread least on.
+	group.axisU, group.axisV = 0, 2
+	if extent.X <= extent.Y && extent.X <= extent.Z {
+		group.axisU, group.axisV = 1, 2
+	} else if extent.Z <= extent.Y {
+		group.axisU, group.axisV = 0, 1
+	}
+	extentU, extentV := axisValue(extent, group.axisU), axisValue(extent, group.axisV)
+	var sizeU, sizeV float32
+	for i := range boxes {
+		size := Sub(boxes[i].UpperBound, boxes[i].LowerBound)
+		sizeU += axisValue(size, group.axisU)
+		sizeV += axisValue(size, group.axisV)
+	}
+	// along returns how many cells an axis gets: its share of the wanted cells, at most as many as average
+	// changed bounds fit along it, and one if the changes do not spread along it at all.
+	along := func(wanted, extent, size float32) int {
+		if !(extent > 0) || !(wanted > 1) {
+			return 1
+		}
+		if size > 0 {
+			wanted = MinFloat(wanted, extent*float32(len(boxes))/size)
+		}
+		return max(1, min(int(wanted), len(boxes)))
+	}
+	group.countU, group.countV = 1, 1
+	switch {
+	case extentU > 0 && extentV > 0:
+		group.countU = along(sqrtf(float32(len(boxes))*extentU/extentV), extentU, sizeU)
+		group.countV = along(float32(len(boxes))/float32(group.countU), extentV, sizeV)
+	case extentU > 0:
+		group.countU = along(float32(len(boxes)), extentU, sizeU)
+	case extentV > 0:
+		group.countV = along(float32(len(boxes)), extentV, sizeV)
+	}
+	group.originU, group.originV = axisValue(group.bounds.LowerBound, group.axisU), axisValue(group.bounds.LowerBound, group.axisV)
+	group.scaleU, group.scaleV = 0, 0
+	if extentU > 0 {
+		group.scaleU = float32(group.countU) / extentU
+	}
+	if extentV > 0 {
+		group.scaleV = float32(group.countV) / extentV
+	}
+
+	// File the boxes by counting: first how many each cell holds, then each box into its cells from the end of
+	// the cell's range backwards, which leaves cellStart at the start of every range.
+	cellCount := group.countU * group.countV
+	if cap(group.cellStart) < cellCount+1 {
+		group.cellStart = make([]int32, cellCount+1)
+	} else {
+		group.cellStart = group.cellStart[:cellCount+1]
+		clear(group.cellStart)
+	}
+	group.wide = group.wide[:0]
+	filed := 0
+	for i := range boxes {
+		u0, u1, v0, v1 := group.cells(boxes[i])
+		if (u1-u0+1)*(v1-v0+1) > sensorChangeSpan {
+			group.wide = append(group.wide, int32(i))
 			continue
 		}
-		extent := Sub(group.bounds.UpperBound, group.bounds.LowerBound)
-		axis := 0
-		if extent.Y > extent.X && extent.Y >= extent.Z {
-			axis = 1
-		} else if extent.Z > extent.X {
-			axis = 2
+		for v := v0; v <= v1; v++ {
+			for u := u0; u <= u1; u++ {
+				group.cellStart[u+v*group.countU]++
+				filed++
+			}
 		}
-		group.axis = axis
-		switch axis {
-		case 0:
-			slices.SortFunc(group.boxes, func(a, b AABB) int { return cmp.Compare(a.LowerBound.X, b.LowerBound.X) })
-		case 1:
-			slices.SortFunc(group.boxes, func(a, b AABB) int { return cmp.Compare(a.LowerBound.Y, b.LowerBound.Y) })
-		default:
-			slices.SortFunc(group.boxes, func(a, b AABB) int { return cmp.Compare(a.LowerBound.Z, b.LowerBound.Z) })
+	}
+	for c := 1; c <= cellCount; c++ {
+		group.cellStart[c] += group.cellStart[c-1]
+	}
+	if cap(group.cellBoxes) < filed {
+		group.cellBoxes = make([]int32, filed)
+	}
+	group.cellBoxes = group.cellBoxes[:filed]
+	wide := 0
+	for i := range boxes {
+		if wide < len(group.wide) && group.wide[wide] == int32(i) {
+			wide++
+			continue
 		}
-		group.keys = group.keys[:0]
-		group.reach = 0
-		for j := range group.boxes {
-			lower := axisValue(group.boxes[j].LowerBound, axis)
-			group.keys = append(group.keys, lower)
-			group.reach = MaxFloat(group.reach, axisValue(group.boxes[j].UpperBound, axis)-lower)
+		u0, u1, v0, v1 := group.cells(boxes[i])
+		for v := v0; v <= v1; v++ {
+			for u := u0; u <= u1; u++ {
+				c := u + v*group.countU
+				group.cellStart[c]--
+				group.cellBoxes[group.cellStart[c]] = int32(i)
+			}
 		}
 	}
 }
@@ -342,15 +435,29 @@ func sensorChangedAround(world *world, sensorShape *shape) bool {
 		if group.overflow {
 			return true
 		}
-		// Bounds that overlap the sensor along the axis begin no further below it than the widest of them.
-		// The slack covers the rounding of that subtraction.
-		lower, upper := axisValue(bounds.LowerBound, group.axis), axisValue(bounds.UpperBound, group.axis)
-		first := lower - group.reach
-		first -= 1e-5 * (AbsFloat(first) + group.reach + 1)
-		keys := group.keys
-		start := sort.Search(len(keys), func(k int) bool { return keys[k] >= first })
-		for k, scanned := start, 0; k < len(keys) && keys[k] <= upper; k, scanned = k+1, scanned+1 {
-			if scanned == sensorChangeScan || overlapAABBV(bounds, group.boxes[k]) {
+		if group.indexed == false {
+			indexSensorChanges(group)
+		}
+		u0, u1, v0, v1 := group.cells(bounds)
+		// A sensor that touches as many cells as there are changes compares them all directly.
+		if (u1-u0+1)*(v1-v0+1) >= len(group.boxes) {
+			for k := range group.boxes {
+				if overlapAABBV(bounds, group.boxes[k]) {
+					return true
+				}
+			}
+			continue
+		}
+		for v := v0; v <= v1; v++ {
+			row := v * group.countU
+			for _, k := range group.cellBoxes[group.cellStart[row+u0]:group.cellStart[row+u1+1]] {
+				if overlapAABBV(bounds, group.boxes[k]) {
+					return true
+				}
+			}
+		}
+		for _, k := range group.wide {
+			if overlapAABBV(bounds, group.boxes[k]) {
 				return true
 			}
 		}
@@ -368,7 +475,6 @@ func gatherDueSensors(world *world) {
 		world.dueSensors = due
 		return
 	}
-	sortSensorChanges(world)
 	for _, sensorIndex := range world.listedSensors {
 		s := &world.sensors[sensorIndex]
 		if s.stale || len(s.hits) != 0 || sensorChangedAround(world, &world.shapes[s.shapeId]) {
