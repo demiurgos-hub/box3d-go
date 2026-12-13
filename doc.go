@@ -1,14 +1,13 @@
-// Package box3d is a pure-Go transliteration of Box3D (https://github.com/erincatto/box3d),
-// Erin Catto's 3D rigid body physics engine.
+// Package box3d simulates 3D rigid bodies, joints, collisions and sensors in Go.
+// It extends [gataengine's Go port] of [Erin Catto's Box3D].
 //
-// Every upstream source file has a Go counterpart with the same name and the same functions in
-// the same order; see PROGRESS.md for the file map and LOOSE_ENDS.md for every place the port is
-// not literal. Upstream's public API is kept under Go naming: b3Foo becomes Foo, b3Body_Foo(id)
-// becomes id.Foo(), and b3CreateBody(worldId, &def) becomes world.CreateBody(&def).
-//
-// Determinism: all floating-point multiply-adds go through explicit float32 conversions so the
-// compiler cannot fuse them into FMA instructions (arm64 does so by default). See mulAdd and
-// fma_guard_test.go.
+// Start with [DefaultWorldDef] and [CreateWorld]. Add bodies with
+// [WorldID.CreateBody], attach shapes and call [WorldID.Step] at a fixed
+// interval. If the application positions bodies directly, [WorldID.UpdateSensors]
+// reports sensor changes without advancing the simulation.
 //
 // SPDX-License-Identifier: MIT (upstream Box3D, Copyright (c) 2026 Erin Catto)
+//
+// [gataengine's Go port]: https://github.com/gataengine/box3d-go
+// [Erin Catto's Box3D]: https://github.com/erincatto/box3d
 package box3d

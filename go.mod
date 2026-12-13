@@ -1,4 +1,4 @@
-module github.com/gataengine/box3d-go
+module github.com/demiurgos-hub/box3d-go
 
 go 1.27.1
 

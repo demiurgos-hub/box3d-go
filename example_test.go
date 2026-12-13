@@ -8,7 +8,7 @@ package box3d_test
 import (
 	"fmt"
 
-	box3d "github.com/gataengine/box3d-go"
+	box3d "github.com/demiurgos-hub/box3d-go"
 )
 
 // A box falls onto a static ground box and comes to rest.
