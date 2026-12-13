@@ -190,7 +190,8 @@ func toiRotationRadius(s *shape, center Vec3) float32 {
 func toiPairFast(w *world, a, b *shape, sa, sb Sweep) bool {
 	da, db := Sub(sa.C2, sa.C1), Sub(sb.C2, sb.C1)
 	ca, cb := 2*Length(InvMulQuat(sa.Q1, sa.Q2).V), 2*Length(InvMulQuat(sb.Q1, sb.Q2).V)
-	travel := Length(Sub(db, da)) + ca*toiRotationRadius(a, sa.LocalCenter) + cb*toiRotationRadius(b, sb.LocalCenter)
+	travel := mulAdd(Length(Sub(db, da)), ca, toiRotationRadius(a, sa.LocalCenter))
+	travel = mulAdd(travel, cb, toiRotationRadius(b, sb.LocalCenter))
 	ea, eb := computeShapeMinExtent(a, a.localCentroid)*w.bodies[a.bodyId].safetyFactor, computeShapeMinExtent(b, b.localCentroid)*w.bodies[b.bodyId].safetyFactor
 	if a.typ == MeshShape || a.typ == HeightShape {
 		if da == Vec3Zero && ca == 0 {
@@ -216,7 +217,7 @@ func toiShapeFast(s *shape, sw Sweep, safetyFactor float32) bool {
 	chord := 2 * Length(InvMulQuat(sw.Q1, sw.Q2).V)
 	travel := Length(Sub(sw.C2, sw.C1))
 	if chord != 0 {
-		travel += chord * toiRotationRadius(s, sw.LocalCenter)
+		travel = mulAdd(travel, chord, toiRotationRadius(s, sw.LocalCenter))
 	}
 	limit := computeShapeMinExtent(s, s.localCentroid) * safetyFactor
 	if s.typ == MeshShape || s.typ == HeightShape {
@@ -347,7 +348,7 @@ func (e *toiEngine) enqueue(pair toiPair) error {
 			return nil
 		}
 	}
-	heap.Push(&e.queue, toiEvent{pair, f + (1-f)*hit.Fraction, ba.revision, bb.revision})
+	heap.Push(&e.queue, toiEvent{pair, mulAdd(f, 1-f, hit.Fraction), ba.revision, bb.revision})
 	return nil
 }
 func toiPointMotion(s Sweep, p Vec3) Vec3 {
@@ -499,7 +500,7 @@ func toiBulletFast(sim *bodySim, sweep Sweep, safetyFactor float32) bool {
 	travel := Length(Sub(sweep.C2, sweep.C1))
 	chord := 2 * Length(InvMulQuat(sweep.Q1, sweep.Q2).V)
 	if chord != 0 {
-		travel += chord * Length(sim.maxExtent)
+		travel = mulAdd(travel, chord, Length(sim.maxExtent))
 	}
 	return travel > safetyFactor*sim.minExtent
 }

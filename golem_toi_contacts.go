@@ -22,14 +22,18 @@ func (e *toiEngine) build(pair toiPair, f float32, snapshot bool) ([]contact, er
 	xa, xb := ba.poseAt(f), bb.poseAt(f)
 	a.aabb = computeFatShapeAABB(&a, xa, SpeculativeDistance())
 	b.aabb = computeFatShapeAABB(&b, xb, SpeculativeDistance())
-	sw := *w
-	sw.manifoldAllocators = nil
-	sw.manifoldAllocatorMutex = createMutex()
-	sw.taskContexts = make([]taskContext, 1)
-	sw.speculativeCCD = speculativeCCDScratch{}
-	if snapshot {
-		sw.preSolveFcn = nil
-	} else if w.preSolveFcn != nil {
+	// Contact generation needs the world's material policy, but its scratch
+	// and synchronization state must be private to this evaluation.
+	sw := world{
+		worldId:                w.worldId,
+		simdWidth:              w.simdWidth,
+		frictionCallback:       w.frictionCallback,
+		restitutionCallback:    w.restitutionCallback,
+		preSolveContext:        w.preSolveContext,
+		manifoldAllocatorMutex: createMutex(),
+		taskContexts:           make([]taskContext, 1),
+	}
+	if !snapshot && w.preSolveFcn != nil {
 		sw.preSolveFcn = func(a, b ShapeID, p Pos, n Vec3, c any) bool {
 			accepted := w.preSolveFcn(a, b, p, n, c)
 			if !accepted {
@@ -227,7 +231,7 @@ func toiImpactBand(w *world, c *contact) float32 {
 		}
 	}
 	r := ra + radius(b)
-	return MaxFloat(0, MaxFloat(LinearSlop(), r-LinearSlop())+.25*LinearSlop()-r)
+	return MaxFloat(0, mulAdd(MaxFloat(LinearSlop(), r-LinearSlop()), .25, LinearSlop())-r)
 }
 
 func (e *toiEngine) solveImpact(event toiEvent, members []int32, contacts []contact, jointIDs []int32) error {
@@ -254,14 +258,20 @@ func (e *toiEngine) solveImpact(event toiEvent, members []int32, contacts []cont
 		b := e.body(id)
 		sims[i], states[i], indices[id] = b.sim, b.state, int32(i)
 	}
-	sw := *w
-	sw.solverSets = append([]solverSet(nil), w.solverSets...)
+	// Start a cold local solve without copying the live step's atomics.
+	sw := world{
+		worldId:                      w.worldId,
+		bodies:                       w.bodies,
+		solverSets:                   append([]solverSet(nil), w.solverSets...),
+		contacts:                     contacts,
+		enableContinuous:             w.enableContinuous,
+		contactSpeed:                 w.contactSpeed,
+		restitutionThreshold:         w.restitutionThreshold,
+		restitutionIterations:        w.restitutionIterations,
+		enableRestitutionPropagation: w.enableRestitutionPropagation,
+	}
 	sw.solverSets[awakeSet].bodySims = sims
 	sw.solverSets[awakeSet].bodyStates = states
-	sw.contacts = contacts
-	sw.constraintGraph = constraintGraph{}
-	sw.enableWarmStarting = false
-	sw.speculativeCCD = speculativeCCDScratch{}
 	graph := &sw.constraintGraph
 	color := &graph.colors[overflowIndex]
 	count := 0
@@ -280,16 +290,21 @@ func (e *toiEngine) solveImpact(event toiEvent, members []int32, contacts []cont
 	}
 	color.contactConstraints = make([]contactConstraint, len(contacts))
 	color.manifoldConstraints = make([]manifoldConstraint, count)
-	local := *e.ctx
-	local.world = &sw
-	local.graph = graph
-	local.sims = sims
-	local.states = states
-	local.h = remaining
-	local.inv_h = 1 / remaining
-	local.enableWarmStarting = false
-	local.retainJointImpulses = true
-	local.jointBudgetH = e.ctx.h
+	local := stepContext{
+		world:               &sw,
+		graph:               graph,
+		sims:                sims,
+		states:              states,
+		dt:                  e.ctx.dt,
+		inv_dt:              e.ctx.inv_dt,
+		maxLinearVelocity:   e.ctx.maxLinearVelocity,
+		h:                   remaining,
+		inv_h:               1 / remaining,
+		contactSoftness:     e.ctx.contactSoftness,
+		staticSoftness:      e.ctx.staticSoftness,
+		retainJointImpulses: true,
+		jointBudgetH:        e.ctx.h,
+	}
 	local.localJointBodies = func(id int32) (*bodySim, int32) {
 		if index, ok := indices[id]; ok {
 			return &sims[index], index
@@ -297,7 +312,6 @@ func (e *toiEngine) solveImpact(event toiEvent, members []int32, contacts []cont
 		return &e.body(id).sim, NullIndex
 	}
 	local.overflowSpans = []contactPrepareSpan{{start: 0, count: int32(len(contacts)), contacts: color.contacts}, {start: int32(len(contacts))}}
-	atomicStoreInt(&local.anyRestitution, 0)
 	prepareContactsOverflow(&local)
 	admitted := map[toiFeature]bool{}
 	winnerRows := 0

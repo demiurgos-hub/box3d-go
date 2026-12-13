@@ -89,7 +89,7 @@ func preciseCastCandidate(id ShapeID, context any) bool {
 		// Padding covers prefix multiplication and transformed-bound rounding;
 		// it does not change the geometric hit tolerance or reported witnesses.
 		magnitude := MaxFloat(1, MaxFloat(Length(c.bounds.LowerBound), MaxFloat(Length(c.bounds.UpperBound), Length(transform.P))))
-		bounds = preciseProxyBounds(c.proxy, MulSV(c.maxFraction, c.translation), c.tolerance+16*fltEpsilon*magnitude)
+		bounds = preciseProxyBounds(c.proxy, MulSV(c.maxFraction, c.translation), mulAdd(c.tolerance, 16*fltEpsilon, magnitude))
 	}
 	visitQueryGeometry(s, transform, bounds, c.visit)
 	if !c.valid {
