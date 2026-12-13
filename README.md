@@ -1,6 +1,8 @@
 # box3d-go
 
-Simulate 3D rigid bodies, detect collisions and track trigger zones in pure Go. The physics engine runs inside your game or server with no cgo or native libraries to install.
+We created this fork for [Golem Engine](https://golemengine.dev/) so multiplayer game servers can simulate 3D physics entirely in Go.
+
+Use it in any Go application to simulate rigid bodies, detect collisions and track trigger zones without cgo or native libraries.
 
 [Quick start](#quick-start) · [Go reference](https://pkg.go.dev/github.com/demiurgos-hub/box3d-go) · [Technical guide](GUIDE.md) · [Fork changes](GOLEM_PATCHES.md) · [Release notes](https://github.com/demiurgos-hub/box3d-go/releases)
 
@@ -90,4 +92,4 @@ go mod tidy
 
 ## Credits and license
 
-[MIT](LICENSE) © 2026 Erin Catto. The [gataengine authors](https://github.com/gataengine/box3d-go) ported Box3D to Go. This fork was developed for [Golem Engine](https://github.com/demiurgos-hub/golem-engine), a multiplayer game server framework. It works independently in any Go module.
+[MIT](LICENSE) © 2026 Erin Catto. The [gataengine authors](https://github.com/gataengine/box3d-go) ported Box3D to Go.
