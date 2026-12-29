@@ -4,6 +4,8 @@ package box3d
 // PreciseCastShape performs a geometric translation sweep without the solver's
 // rest separation or LinearSlop bias. Tolerance is a positive distance bound;
 // it does not alter ordinary CastShape, CastMover or solver CCD semantics.
+// Where float32 rounding exceeds the tolerance, contact is reported within the
+// spacing of the coordinates involved.
 // False reports invalid inputs or numerical nonconvergence, never a clear path.
 // Callback fractions clip subsequent traversal; equal-fraction hits remain
 // eligible. Callback order is unspecified, as with the native cast queries.
@@ -191,9 +193,12 @@ func preciseLeafCast(leaf queryLeaf, proxy *ShapeProxy, translation Vec3, tolera
 	radius := target.Radius + proxy.Radius
 	fraction := float32(0)
 	cache := SimplexCache{}
-	for iteration := 0; iteration < 64; iteration++ {
+	const maxIterations = 64
+	iteration := 0
+	var d DistanceOutput
+	for ; iteration < maxIterations; iteration++ {
 		input.Transform.P = MulAdd(xf.P, fraction, movement)
-		d := ShapeDistance(&input, &cache, nil)
+		d = ShapeDistance(&input, &cache, nil)
 		if !IsValidFloat(d.Distance) || !IsValidVec3(d.Normal) {
 			return CastOutput{}, false
 		}
@@ -211,9 +216,20 @@ func preciseLeafCast(leaf queryLeaf, proxy *ShapeProxy, translation Vec3, tolera
 			return CastOutput{}, true
 		}
 		if next <= fraction {
-			return CastOutput{}, false
+			break
 		}
 		fraction = next
 	}
-	return CastOutput{}, false
+	// The shapes still approach each other, but the last steps are lost in
+	// rounding: either the fraction cannot hold them, or the coordinates they are
+	// added to cannot (float32 positions 3 km from the origin lie 0.24 mm apart),
+	// so the gap stays just above the tolerance. A gap within the spacing of the
+	// coordinates is contact; a wider one is a genuine failure.
+	scale := MaxFloat(Length(input.Transform.P), Length(Sub(d.PointB, input.Transform.P)))
+	scale = MaxFloat(scale, MaxFloat(Length(d.PointA), Length(movement)))
+	if d.Distance-radius > mulAdd(tolerance, fltEpsilon, scale) {
+		return CastOutput{}, false
+	}
+	point := MulAdd(d.PointA, target.Radius, d.Normal)
+	return CastOutput{Hit: true, Fraction: fraction, Point: TransformPoint(leaf.transform, point), Normal: RotateVector(leaf.transform.Q, d.Normal), Iterations: int32(min(iteration+1, maxIterations)), TriangleIndex: leaf.triangleIndex}, true
 }

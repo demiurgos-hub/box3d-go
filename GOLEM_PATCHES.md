@@ -682,6 +682,28 @@ is 0.129mm from the independent analytic result. Preserve both comparison record
 instead of changing geometric normals or relaxing query thresholds. These checks
 do not establish full scene, platform or workload qualification.
 
+## Precise sweeps settle steps lost in rounding
+
+`PreciseCastShape` could advance to within a few micrometres of contact and
+then report nonconvergence. The remaining step was too small for float32: added
+to coordinates 3 km from the origin, which lie 0.24 mm apart, it left the shapes
+where they were until the 64 iterations ran out; added to the fraction of a long
+sweep, it left the fraction unchanged. A proxy that carries its world position
+in its points is exposed to this whatever its query origin.
+
+Both cases now end in a contact when the shapes still approach each other and
+the gap exceeds the caller's tolerance by no more than one float32 epsilon of
+the largest length in the calculation: the translation, the relative position
+and the two witness points. The hit is reported at the fraction reached. A wider
+gap remains an explicit failure. The iteration limit and the tolerance are
+unchanged, and the added work runs only where the sweep used to fail, so sweeps
+that converged keep their exact results.
+
+`TestGolemPreciseCastSettlesStepsLostInRounding` holds six such sweeps, against
+a capsule and a box edge, at 3 km and over 40 m flights, and checks each contact
+in float64. This does not improve the accuracy of float32 geometry far from the
+origin.
+
 ## Native rotational and relative mesh CCD candidates
 
 Native `Step` now includes intermediate rotational geometry in its CCD candidate
